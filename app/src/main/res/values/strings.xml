@@ -14,4 +14,5 @@
     <string name="start_interview">10-Question Business Interview</string>
     <string name="create_skill">Teach New Skill</string>
     <string name="create_note">New Vault Note</string>
+    <string name="jarvis_accessibility_service_description">Opt-in J.A.R.V.I.S. hands-free navigation service for directional scrolling, Back, and Home actions. Automatically blocks and ignores secure windows, password/PIN/OTP fields, and banking or payment apps to protect your privacy.</string>
 </resources>

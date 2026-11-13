@@ -15,9 +15,13 @@ import com.example.data.system.ActionRiskLevel
 import com.example.data.system.JarvisSystemController
 import com.example.data.system.PendingActionConfirmation
 import com.example.data.system.PrivacyMode
+import com.example.data.system.ScrollDirection
 import com.example.data.system.SystemHardwareTelemetry
 import com.example.data.system.WallpaperTarget
 import com.example.data.voice.JarvisAudioRecorderAndTts
+import com.example.data.voice.KeywordTriggerAction
+import com.example.data.voice.KeywordTriggerRouter
+import com.example.ui.components.VisualEffectsMode
 import com.google.firebase.ai.type.LiveSession
 import com.google.firebase.ai.type.PublicPreviewAPI
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -83,7 +87,10 @@ data class JarvisUiState(
     val enhancingNoteId: String? = null,
     val vaultTaskResult: String? = null,
     val isRunningVaultTask: Boolean = false,
-    // System, Privacy, Confirmation Gate & Wallpaper Studio state
+    val requestOpenNewNoteDialog: Boolean = false,
+    val lastKeywordTriggerLabel: String? = null,
+    // System, Privacy, Confirmation Gate, 3D Visuals & Wallpaper Studio state
+    val visualEffectsMode: VisualEffectsMode = VisualEffectsMode.HIGH,
     val hardwareTelemetry: SystemHardwareTelemetry = SystemHardwareTelemetry(),
     val privacyMode: PrivacyMode = PrivacyMode.PRIVATE,
     val pendingConfirmation: PendingActionConfirmation? = null,
@@ -275,6 +282,129 @@ class JarvisViewModel(
 
     fun setVaultSortOrder(order: VaultSortOrder) {
         _uiState.update { it.copy(vaultSortOrder = order) }
+    }
+
+    fun setVisualEffectsMode(mode: VisualEffectsMode) {
+        _uiState.update {
+            it.copy(
+                visualEffectsMode = mode,
+                statusBanner = "Visual Effects: ${mode.label}"
+            )
+        }
+    }
+
+    fun consumeOpenNewNoteDialogRequest() {
+        _uiState.update { it.copy(requestOpenNewNoteDialog = false) }
+    }
+
+    /**
+     * Evaluates deterministic keyword triggers (e.g. "Create new note", "Search vault <query>", "Stop / Ruko / Cancel")
+     * from voice or text input and executes the corresponding Vault or system action immediately.
+     */
+    fun executeKeywordTrigger(
+        rawPhrase: String,
+        onNavigateToVault: (() -> Unit)? = null,
+        onNavigateToEngine: (() -> Unit)? = null
+    ): Boolean {
+        val matched = KeywordTriggerRouter.matchKeywordTrigger(rawPhrase) ?: return false
+        when (matched) {
+            is KeywordTriggerAction.StopAll -> {
+                stopAllActiveWork()
+            }
+
+            is KeywordTriggerAction.CreateNewNote -> {
+                if (matched.openEditor) {
+                    _uiState.update {
+                        it.copy(
+                            requestOpenNewNoteDialog = true,
+                            lastKeywordTriggerLabel = "Keyword: Create New Note",
+                            statusBanner = "Keyword Trigger: Opening New Note editor",
+                            canUndoDelete = false
+                        )
+                    }
+                    onNavigateToVault?.invoke()
+                    speakMessageWithTts("Opening new note editor.")
+                } else {
+                    saveVaultNote(
+                        fileName = matched.fileName,
+                        title = matched.title,
+                        category = "memory",
+                        content = matched.content
+                    )
+                    _uiState.update {
+                        it.copy(
+                            lastKeywordTriggerLabel = "Keyword: Created ${matched.fileName}",
+                            statusBanner = "Keyword Trigger: Saved ${matched.fileName}",
+                            canUndoDelete = false
+                        )
+                    }
+                    onNavigateToVault?.invoke()
+                    speakMessageWithTts("Created note ${matched.title}.")
+                }
+            }
+
+            is KeywordTriggerAction.SearchVault -> {
+                _uiState.update {
+                    it.copy(
+                        vaultSearchQuery = matched.query,
+                        lastKeywordTriggerLabel = "Keyword: Search Vault '${matched.query}'",
+                        statusBanner = if (matched.query.isBlank())
+                            "Keyword Trigger: Opened Vault Search"
+                        else
+                            "Keyword Trigger: Filtered Vault by '${matched.query}'",
+                        canUndoDelete = false
+                    )
+                }
+                onNavigateToVault?.invoke()
+                speakMessageWithTts(
+                    if (matched.query.isBlank()) "Vault search ready." else "Searching Vault for ${matched.query}."
+                )
+            }
+
+            is KeywordTriggerAction.ClearVaultSearch -> {
+                _uiState.update {
+                    it.copy(
+                        vaultSearchQuery = "",
+                        lastKeywordTriggerLabel = "Keyword: Clear Search",
+                        statusBanner = "Cleared Vault search filter",
+                        canUndoDelete = false
+                    )
+                }
+                onNavigateToVault?.invoke()
+                speakMessageWithTts("Cleared Vault search filter.")
+            }
+
+            is KeywordTriggerAction.GenerateExecutiveBrief -> {
+                onNavigateToVault?.invoke()
+                generateVaultBrief()
+                speakMessageWithTts("Generating executive brief from your Vault.")
+            }
+
+            is KeywordTriggerAction.ToggleTorch -> {
+                systemController?.toggleTorch(matched.enable)
+                refreshHardwareTelemetry()
+                val msg = "Flashlight ${if (matched.enable) "enabled" else "disabled"}."
+                _uiState.update {
+                    it.copy(
+                        lastKeywordTriggerLabel = "Keyword: $msg",
+                        statusBanner = msg,
+                        canUndoDelete = false
+                    )
+                }
+                speakMessageWithTts(msg)
+            }
+
+            is KeywordTriggerAction.RunProtocol -> {
+                runSystemProtocol(matched.protocolName)
+                speakMessageWithTts("Running ${matched.protocolName}.")
+            }
+
+            is KeywordTriggerAction.TriggerSkill -> {
+                onNavigateToEngine?.invoke()
+                sendPromptOrSkill(matched.command)
+            }
+        }
+        return true
     }
 
     // --- CONFIRMATION & READ-BACK GATE FOR EXTERNAL / DESTRUCTIVE ACTIONS ---
@@ -486,24 +616,24 @@ class JarvisViewModel(
             lower.startsWith("/call") -> {
                 val arg = rawInput.removePrefix("/call").trim().ifBlank { "+1" }
                 requestExternalActionConfirmation(
-                    title = "Confirm Outgoing Call",
+                    title = "Confirm Dialer Handoff",
                     targetSummary = arg,
-                    payloadText = "Open phone dialer with speakerphone enabled",
+                    payloadText = "Open Android phone dialer with speakerphone routing (does not place call silently)",
                     riskLevel = ActionRiskLevel.EXTERNAL_SIDE_EFFECT,
                     actionType = "CALL"
                 )
-                "Read-back confirmation requested for call to $arg."
+                "[NEEDS_USER] Read-back confirmation requested before opening dialer for $arg."
             }
             lower.startsWith("/message") -> {
                 val arg = rawInput.removePrefix("/message").trim().ifBlank { "Following up on our proposal." }
                 requestExternalActionConfirmation(
-                    title = "Confirm Message Draft",
+                    title = "Confirm Message Draft Handoff",
                     targetSummary = "",
                     payloadText = arg,
                     riskLevel = ActionRiskLevel.EXTERNAL_SIDE_EFFECT,
                     actionType = "WHATSAPP"
                 )
-                "Read-back confirmation requested before opening WhatsApp."
+                "[NEEDS_USER] Read-back confirmation requested before opening WhatsApp/SMS draft composer."
             }
             lower.startsWith("/safe-delete") -> {
                 requestExternalActionConfirmation(
@@ -513,7 +643,7 @@ class JarvisViewModel(
                     riskLevel = ActionRiskLevel.DESTRUCTIVE,
                     actionType = "SAFE_DELETE"
                 )
-                "Awaiting confirmation for Safe Delete."
+                "[NEEDS_USER] Awaiting confirmation for Safe Delete."
             }
             lower.startsWith("/media") -> {
                 val arg = rawInput.removePrefix("/media").trim()
@@ -525,10 +655,36 @@ class JarvisViewModel(
             lower.startsWith("/camera-eye") -> {
                 controller.openCameraScanner().getOrNull()
             }
-            lower.startsWith("/scroll-pilot") -> {
-                val active = controller.toggleCruiseScroll(viewModelScope)
-                refreshHardwareTelemetry()
-                if (active) "Cruise Auto-Scroll active." else "Cruise Auto-Scroll stopped."
+            lower.startsWith("/scroll-pilot") || lower.startsWith("scroll ") -> {
+                val direction = when {
+                    lower.contains("up") -> ScrollDirection.UP
+                    lower.contains("left") -> ScrollDirection.LEFT
+                    lower.contains("right") -> ScrollDirection.RIGHT
+                    else -> ScrollDirection.DOWN
+                }
+                if (lower.contains("cruise") || lower == "/scroll-pilot") {
+                    val active = controller.toggleCruiseScroll(viewModelScope, direction)
+                    refreshHardwareTelemetry()
+                    if (active) {
+                        if (controller.readTelemetry().isAccessibilityEnabled) {
+                            "[SUCCESS] Accessibility Cruise Auto-Scroll active (auto-stops on banking/password screens)."
+                        } else {
+                            "[NEEDS_USER] Cruise loop active; enable Jarvis OS in Accessibility Settings for cross-app scrolling."
+                        }
+                    } else {
+                        "Auto-scroll stopped."
+                    }
+                } else {
+                    controller.performAccessibilityScroll(direction).getOrElse { it.message ?: "Scroll unavailable" }
+                }
+            }
+            lower.startsWith("/ui-agent") || lower == "go back" || lower == "go home" -> {
+                when {
+                    lower.contains("back") -> controller.performAccessibilityBack().getOrElse { it.message }
+                    lower.contains("home") -> controller.performAccessibilityHome().getOrElse { it.message }
+                    lower.contains("accessibility") -> controller.openAccessibilitySettings().getOrNull()
+                    else -> controller.openSystemPanel(rawInput.removePrefix("/ui-agent").trim()).getOrNull()
+                }
             }
             lower.startsWith("/iot-bridge") -> {
                 controller.sendWakeOnLanPacket().getOrNull()
@@ -537,9 +693,14 @@ class JarvisViewModel(
         }
     }
 
-    fun sendPromptOrSkill(rawInput: String) {
+    fun sendPromptOrSkill(rawInput: String, onNavigateToVault: (() -> Unit)? = null) {
         val trimmed = rawInput.trim()
         if (trimmed.isBlank() || _uiState.value.isGenerating) return
+
+        // Check deterministic keyword triggers first ("Create new note", "Search vault ...", "Stop / Ruko / Cancel")
+        if (!trimmed.startsWith("/") && executeKeywordTrigger(trimmed, onNavigateToVault = onNavigateToVault)) {
+            return
+        }
 
         refreshHardwareTelemetry()
         val currentNotes = (vaultNotesState.value as? DataState.Success)?.data.orEmpty()
@@ -1066,7 +1227,10 @@ class JarvisViewModel(
      * On second tap: stops capture, encodes a WAV payload, sends it to [GeminiService.processVoiceAudioCommand],
      * automatically saves a Vault note or triggers a Skill action hands-free, and speaks the response via Android TextToSpeech.
      */
-    fun toggleAudioRecordVoiceCapture(onSkillTriggered: ((String) -> Unit)? = null) {
+    fun toggleAudioRecordVoiceCapture(
+        onNavigateToVault: (() -> Unit)? = null,
+        onSkillTriggered: ((String) -> Unit)? = null
+    ) {
         val engine = voiceEngine
         if (engine == null) {
             _uiState.update { it.copy(errorBanner = "Voice engine is unavailable") }
@@ -1104,7 +1268,74 @@ class JarvisViewModel(
                     vaultNotes = currentNotes,
                     skills = currentSkills
                 ).onSuccess { resolution ->
+                    // First check if the transcribed phrase matches a deterministic keyword trigger
+                    if (resolution.transcript.isNotBlank() &&
+                        executeKeywordTrigger(
+                            rawPhrase = resolution.transcript,
+                            onNavigateToVault = onNavigateToVault,
+                            onNavigateToEngine = { onSkillTriggered?.invoke(resolution.transcript) }
+                        )
+                    ) {
+                        _uiState.update { it.copy(isProcessingVoiceCommand = false) }
+                        return@onSuccess
+                    }
+
                     when (resolution.actionType) {
+                        "CREATE_NEW_NOTE" -> {
+                            if (resolution.noteContent.isBlank() ||
+                                resolution.noteContent.equals(resolution.transcript, ignoreCase = true)
+                            ) {
+                                _uiState.update {
+                                    it.copy(
+                                        isProcessingVoiceCommand = false,
+                                        requestOpenNewNoteDialog = true,
+                                        lastKeywordTriggerLabel = "Keyword: Create New Note",
+                                        statusBanner = "Voice Trigger: Create New Note",
+                                        canUndoDelete = false
+                                    )
+                                }
+                                onNavigateToVault?.invoke()
+                                speakMessageWithTts(resolution.spokenResponse.ifBlank { "Opening new note editor." })
+                            } else {
+                                repository.saveVaultNote(
+                                    fileName = resolution.noteFileName,
+                                    title = resolution.noteTitle,
+                                    category = resolution.noteCategory,
+                                    content = resolution.noteContent
+                                )
+                                _uiState.update {
+                                    it.copy(
+                                        isProcessingVoiceCommand = false,
+                                        vaultTaskResult = "Created Note (${resolution.noteFileName}):\n${resolution.noteContent}",
+                                        statusBanner = "Voice created ${resolution.noteFileName}",
+                                        canUndoDelete = false
+                                    )
+                                }
+                                onNavigateToVault?.invoke()
+                                speakMessageWithTts(resolution.spokenResponse)
+                            }
+                        }
+
+                        "SEARCH_VAULT" -> {
+                            val q = resolution.searchQuery.ifBlank {
+                                resolution.transcript
+                                    .replace("search vault", "", ignoreCase = true)
+                                    .replace("for", "", ignoreCase = true)
+                                    .trim()
+                            }
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingVoiceCommand = false,
+                                    vaultSearchQuery = q,
+                                    lastKeywordTriggerLabel = "Keyword: Search Vault '$q'",
+                                    statusBanner = "Filtered Vault by '$q'",
+                                    canUndoDelete = false
+                                )
+                            }
+                            onNavigateToVault?.invoke()
+                            speakMessageWithTts(resolution.spokenResponse.ifBlank { "Searching Vault for $q." })
+                        }
+
                         "SAVE_NOTE" -> {
                             val existing = currentNotes.firstOrNull {
                                 it.fileName.equals(resolution.noteFileName, ignoreCase = true)
@@ -1140,7 +1371,7 @@ class JarvisViewModel(
                                 speakMessageWithTts(resolution.spokenResponse)
                             }
                             onSkillTriggered?.invoke(cmd)
-                            sendPromptOrSkill(cmd)
+                            sendPromptOrSkill(cmd, onNavigateToVault = onNavigateToVault)
                         }
 
                         else -> {
@@ -1173,7 +1404,7 @@ class JarvisViewModel(
                         it.copy(
                             isRecordingAudio = true,
                             errorBanner = null,
-                            statusBanner = "Recording voice… Tap Mic again to execute"
+                            statusBanner = "Recording voice… Say 'Create new note', 'Search vault', or a skill"
                         )
                     }
                 }

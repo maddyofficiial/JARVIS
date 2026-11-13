@@ -88,6 +88,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -103,6 +110,7 @@ import com.example.data.model.VaultNote
 import com.example.ui.theme.JarvisAmber
 import com.example.ui.theme.JarvisCyan
 import com.example.ui.theme.JarvisEmerald
+import com.example.ui.theme.JarvisPurple
 import com.example.ui.theme.JarvisRose
 import com.example.ui.viewmodel.DataState
 import com.example.ui.viewmodel.JarvisUiState
@@ -130,7 +138,9 @@ fun VaultScreen(
     onToggleAudioRecordVoice: () -> Unit = {},
     onReadNoteSummaryAloud: (VaultNote) -> Unit = {},
     onSpeakText: (String) -> Unit = {},
-    onStopTts: () -> Unit = {}
+    onStopTts: () -> Unit = {},
+    onExecuteKeywordPhrase: (String) -> Unit = {},
+    onConsumeOpenNewNoteDialog: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var editingNote by remember { mutableStateOf<VaultNote?>(null) }
@@ -139,6 +149,13 @@ fun VaultScreen(
     var showTeachSkillDialog by remember { mutableStateOf(false) }
     var selectedCategoryFilter by remember { mutableStateOf("all") }
     var businessTaskInput by remember { mutableStateOf("") }
+
+    LaunchedEffect(uiState.requestOpenNewNoteDialog) {
+        if (uiState.requestOpenNewNoteDialog) {
+            isCreatingNewNote = true
+            onConsumeOpenNewNoteDialog()
+        }
+    }
 
     val audioRecordPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -508,7 +525,18 @@ fun VaultScreen(
                 }
             }
 
-            // 2. Task & Executive Brief Card
+            // 1B. Summary Dashboard Widget: Notes Distribution by Category Pie Chart
+            item {
+                VaultCategoryDistributionPieChart(
+                    notes = rawNotesList,
+                    selectedCategory = selectedCategoryFilter,
+                    onSelectCategory = { cat ->
+                        selectedCategoryFilter = if (selectedCategoryFilter == cat) "all" else cat
+                    }
+                )
+            }
+
+            // 2. Task, Keyword Triggers & Executive Brief Card
             item {
                 ElevatedCard(
                     modifier = Modifier
@@ -533,7 +561,7 @@ fun VaultScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Vault Intelligence",
+                                    text = "Vault Intelligence & Voice Triggers",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -566,22 +594,29 @@ fun VaultScreen(
 
                         Spacer(modifier = Modifier.height(8.dp))
 
+                        // Voice & Keyword Trigger Quick Row ("Create new note", "Search vault ...", Task presets)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            val quickTasks = listOf(
-                                "Draft 3 high-ROI priorities for today" to "Daily Priorities",
-                                "Write a warm follow-up email for our core offer" to "Offer Follow-Up",
-                                "Identify the top KPI bottleneck and propose 1 fix" to "KPI Analysis"
+                            val keywordAndQuickActions = listOf(
+                                Triple("Create new note", "Create New Note", true),
+                                Triple("Search vault offers", "Search: Offers", true),
+                                Triple("Search vault goals", "Search: Goals", true),
+                                Triple("Draft 3 high-ROI priorities for today", "Daily Priorities", false),
+                                Triple("Identify the top KPI bottleneck and propose 1 fix", "KPI Analysis", false)
                             )
-                            quickTasks.forEach { (taskPrompt, label) ->
+                            keywordAndQuickActions.forEach { (phrase, label, isKeywordTrigger) ->
                                 AssistChip(
                                     onClick = {
-                                        businessTaskInput = taskPrompt
-                                        onRunBusinessTask(taskPrompt)
+                                        if (isKeywordTrigger) {
+                                            onExecuteKeywordPhrase(phrase)
+                                        } else {
+                                            businessTaskInput = phrase
+                                            onRunBusinessTask(phrase)
+                                        }
                                     },
                                     label = {
                                         Text(
@@ -591,11 +626,14 @@ fun VaultScreen(
                                     },
                                     leadingIcon = {
                                         Icon(
-                                            imageVector = Icons.Default.AutoAwesome,
+                                            imageVector = if (isKeywordTrigger) Icons.Default.Mic else Icons.Default.AutoAwesome,
                                             contentDescription = null,
                                             modifier = Modifier.size(14.dp)
                                         )
-                                    }
+                                    },
+                                    modifier = Modifier.testTag(
+                                        "keyword_chip_${label.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"
+                                    )
                                 )
                             }
                         }
@@ -1337,6 +1375,208 @@ fun ExpandableVaultNoteCard(
                                     contentDescription = "Delete ${note.fileName}",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class CategorySlice(
+    val key: String,
+    val label: String,
+    val count: Int,
+    val percentage: Int,
+    val color: Color
+)
+
+/**
+ * Summary dashboard widget that displays the distribution of stored Vault notes
+ * by category in a compact, interactive pie/donut chart with clickable legend rows.
+ */
+@Composable
+fun VaultCategoryDistributionPieChart(
+    notes: List<VaultNote>,
+    selectedCategory: String,
+    onSelectCategory: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = listOf(JarvisCyan, JarvisAmber, JarvisEmerald, JarvisPurple, JarvisRose)
+
+    val slices = remember(notes) {
+        if (notes.isEmpty()) {
+            emptyList()
+        } else {
+            val total = notes.size.coerceAtLeast(1)
+            val grouped = notes.groupBy { it.category.lowercase().trim().ifBlank { "memory" } }
+            grouped.entries
+                .sortedByDescending { it.value.size }
+                .mapIndexed { idx, (key, list) ->
+                    val displayLabel = when (key) {
+                        "index" -> "Index"
+                        "memory" -> "Memory"
+                        "data" -> "Metrics"
+                        else -> key.replaceFirstChar { c -> c.uppercase() }
+                    }
+                    val pct = ((list.size * 100f) / total).toInt().coerceIn(1, 100)
+                    CategorySlice(
+                        key = key,
+                        label = displayLabel,
+                        count = list.size,
+                        percentage = pct,
+                        color = palette[idx % palette.size]
+                    )
+                }
+        }
+    }
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("vault_category_pie_chart_widget"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Notes by Category",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (selectedCategory != "all") {
+                    TextButton(
+                        onClick = { onSelectCategory("all") },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("Show All", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (slices.isEmpty()) {
+                Text(
+                    text = "No notes stored yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    // Pie / Donut Chart Canvas
+                    Box(
+                        modifier = Modifier
+                            .size(96.dp)
+                            .testTag("vault_category_pie_canvas"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(modifier = Modifier.size(88.dp)) {
+                            val totalCount = notes.size.coerceAtLeast(1).toFloat()
+                            val strokeWidth = 18.dp.toPx()
+                            val diameter = size.minDimension - strokeWidth
+                            val topLeft = Offset(
+                                (size.width - diameter) / 2f,
+                                (size.height - diameter) / 2f
+                            )
+                            var startAngle = -90f
+                            slices.forEach { slice ->
+                                val sweep = (slice.count / totalCount) * 360f
+                                val isSelected = selectedCategory == "all" ||
+                                    selectedCategory.equals(slice.key, ignoreCase = true)
+                                drawArc(
+                                    color = slice.color.copy(alpha = if (isSelected) 0.95f else 0.3f),
+                                    startAngle = startAngle,
+                                    sweepAngle = (sweep - 3f).coerceAtLeast(4f),
+                                    useCenter = false,
+                                    topLeft = topLeft,
+                                    size = Size(diameter, diameter),
+                                    style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                                )
+                                startAngle += sweep
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "${notes.size}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Total",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    // Interactive Category Distribution Legend
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        slices.forEach { slice ->
+                            val isSelected = selectedCategory.equals(slice.key, ignoreCase = true)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected)
+                                    slice.color.copy(alpha = 0.18f)
+                                else
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) slice.color else Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSelectCategory(slice.key) }
+                                    .testTag("pie_legend_${slice.key}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(slice.color)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = slice.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                    Text(
+                                        text = "${slice.count} (${slice.percentage}%)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = slice.color,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }

@@ -61,6 +61,7 @@ data class SystemHardwareTelemetry(
     val mediaVolumePercent: Int = 70,
     val isSirenActive: Boolean = false,
     val isCruiseScrollActive: Boolean = false,
+    val isAccessibilityEnabled: Boolean = false,
     val activeProtocol: String? = null
 )
 
@@ -129,6 +130,7 @@ class JarvisSystemController(
             mediaVolumePercent = volPct,
             isSirenActive = sirenJob?.isActive == true,
             isCruiseScrollActive = cruiseScrollJob?.isActive == true,
+            isAccessibilityEnabled = JarvisAccessibilityService.isServiceEnabled(context),
             activeProtocol = activeProtocolName
         )
     }
@@ -200,9 +202,13 @@ class JarvisSystemController(
     }
 
     /**
-     * S04: Omni-Directional Cruise Auto-Scroll toggle
+     * S04: Omni-Directional Cruise Auto-Scroll toggle via [JarvisAccessibilityService].
+     * Automatically halts if a banking app, password field, or secure window is encountered.
      */
-    fun toggleCruiseScroll(scope: CoroutineScope): Boolean {
+    fun toggleCruiseScroll(
+        scope: CoroutineScope,
+        direction: ScrollDirection = ScrollDirection.DOWN
+    ): Boolean {
         return if (cruiseScrollJob?.isActive == true) {
             cruiseScrollJob?.cancel()
             cruiseScrollJob = null
@@ -210,11 +216,65 @@ class JarvisSystemController(
         } else {
             cruiseScrollJob = scope.launch {
                 while (true) {
-                    delay(3500L)
+                    val service = JarvisAccessibilityService.activeInstance
+                    if (service != null) {
+                        val scrollRes = service.performScroll(direction)
+                        if (scrollRes.isFailure) {
+                            // Stop auto-scroll immediately if blocked by privacy guard
+                            cruiseScrollJob?.cancel()
+                            cruiseScrollJob = null
+                            break
+                        }
+                    }
+                    delay(2800L)
                 }
             }
             true
         }
+    }
+
+    /**
+     * S04 / S05: Single safe scroll via [JarvisAccessibilityService].
+     */
+    fun performAccessibilityScroll(direction: ScrollDirection = ScrollDirection.DOWN): Result<String> {
+        val service = JarvisAccessibilityService.activeInstance
+            ?: return Result.failure(
+                IllegalStateException("[NEEDS_USER] Enable Jarvis OS in Android Accessibility Settings to scroll.")
+            )
+        return service.performScroll(direction)
+    }
+
+    /**
+     * S05: Safe global Back action via [JarvisAccessibilityService].
+     */
+    fun performAccessibilityBack(): Result<String> {
+        val service = JarvisAccessibilityService.activeInstance
+            ?: return Result.failure(
+                IllegalStateException("[NEEDS_USER] Enable Jarvis OS in Android Accessibility Settings for Back navigation.")
+            )
+        return service.goBack()
+    }
+
+    /**
+     * S05: Safe global Home action via [JarvisAccessibilityService].
+     */
+    fun performAccessibilityHome(): Result<String> {
+        val service = JarvisAccessibilityService.activeInstance
+            ?: return Result.failure(
+                IllegalStateException("[NEEDS_USER] Enable Jarvis OS in Android Accessibility Settings for Home navigation.")
+            )
+        return service.goHome()
+    }
+
+    /**
+     * Opens Android's system Accessibility Settings so the user can opt in or opt out of [JarvisAccessibilityService].
+     */
+    fun openAccessibilitySettings(): Result<String> = runCatching {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        "Opened Android Accessibility Settings"
     }
 
     /**

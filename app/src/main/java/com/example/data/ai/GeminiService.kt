@@ -32,11 +32,12 @@ data class VaultIntelligenceBrief(
 
 data class VoiceActionResolution(
     val transcript: String,
-    val actionType: String, // "SAVE_NOTE", "TRIGGER_SKILL", or "TASK_RESPONSE"
+    val actionType: String, // "SAVE_NOTE", "CREATE_NEW_NOTE", "SEARCH_VAULT", "TRIGGER_SKILL", or "TASK_RESPONSE"
     val noteFileName: String = "",
     val noteTitle: String = "",
     val noteCategory: String = "memory",
     val noteContent: String = "",
+    val searchQuery: String = "",
     val skillCommand: String = "",
     val spokenResponse: String = ""
 )
@@ -44,7 +45,7 @@ data class VoiceActionResolution(
 /**
  * Integrates with the Firebase AI Logic SDK (`Firebase.ai`) to power intelligent
  * content generation, structured executive briefings, note enhancement, and
- * multimodal hands-free voice command processing (`AudioRecord` WAV -> Note / Skill)
+ * multimodal hands-free voice command processing (`AudioRecord` WAV -> Note / Skill / Search)
  * for Jarvis Business Vault tasks.
  */
 class GeminiService {
@@ -97,13 +98,14 @@ class GeminiService {
             properties = mapOf(
                 "transcript" to Schema.string(description = "Exact transcription of what the user said in the audio recording"),
                 "actionType" to Schema.enumeration(
-                    values = listOf("SAVE_NOTE", "TRIGGER_SKILL", "TASK_RESPONSE"),
-                    description = "SAVE_NOTE if the user wants to save/add/update a Vault note, TRIGGER_SKILL if the user wants to execute a skill or system command, or TASK_RESPONSE if asking a business question or task"
+                    values = listOf("SAVE_NOTE", "CREATE_NEW_NOTE", "SEARCH_VAULT", "TRIGGER_SKILL", "TASK_RESPONSE"),
+                    description = "CREATE_NEW_NOTE if the user says 'Create new note' or 'New note', SEARCH_VAULT if the user says 'Search vault' or asks to filter notes by keyword, SAVE_NOTE if dictating note content to save, TRIGGER_SKILL if running a skill/system command, or TASK_RESPONSE for business tasks"
                 ),
-                "noteFileName" to Schema.string(description = "Target Vault file name when actionType is SAVE_NOTE (e.g. voice_note.md, goals.md, offers.md, customers.md)"),
-                "noteTitle" to Schema.string(description = "Human-readable title for the note when actionType is SAVE_NOTE"),
+                "noteFileName" to Schema.string(description = "Target Vault file name when actionType is SAVE_NOTE or CREATE_NEW_NOTE (e.g. voice_note.md, goals.md, offers.md)"),
+                "noteTitle" to Schema.string(description = "Human-readable title for the note"),
                 "noteCategory" to Schema.string(description = "Category for the note: memory, index, or data"),
-                "noteContent" to Schema.string(description = "Structured Markdown content to save into the Vault note when actionType is SAVE_NOTE"),
+                "noteContent" to Schema.string(description = "Structured Markdown content to save into the Vault note"),
+                "searchQuery" to Schema.string(description = "Keyword query to filter the Vault when actionType is SEARCH_VAULT"),
                 "skillCommand" to Schema.string(description = "Slash command with any arguments when actionType is TRIGGER_SKILL (e.g. /plan-day, /numbers, /inbox, /wallpaper, /hardware torch on, /protocol Work Mode)"),
                 "spokenResponse" to Schema.string(description = "Concise, natural response (1 to 3 sentences) for Jarvis to speak aloud via Android TextToSpeech")
             ),
@@ -112,6 +114,7 @@ class GeminiService {
                 "noteTitle",
                 "noteCategory",
                 "noteContent",
+                "searchQuery",
                 "skillCommand"
             )
         )
@@ -334,10 +337,12 @@ class GeminiService {
             val promptText = buildString {
                 appendLine(buildBusinessVaultContext(vaultNotes, skills))
                 appendLine()
-                appendLine("Listen to the attached user voice recording (`audio/wav`).")
+                appendLine("Listen to the attached user voice recording (`audio/wav`) in English, Hindi, or Hinglish.")
                 appendLine("1. Transcribe what the user said into `transcript`.")
                 appendLine("2. Determine the user's intent (`actionType`):")
-                appendLine("   - `SAVE_NOTE`: if the user asks to save, add, record, or update a note/memory in the Vault. Populate `noteFileName` (default `voice_note.md`), `noteTitle`, `noteCategory` (`memory`, `index`, or `data`), and `noteContent` (clean Markdown).")
+                appendLine("   - `CREATE_NEW_NOTE`: if the user says 'Create new note', 'New note', or 'Naya note banao'. Populate `noteFileName`, `noteTitle`, `noteCategory`, and `noteContent` if provided.")
+                appendLine("   - `SEARCH_VAULT`: if the user says 'Search vault <keyword>', 'Find in vault <keyword>', or asks to search/filter notes. Populate `searchQuery` with the keyword.")
+                appendLine("   - `SAVE_NOTE`: if the user dictates a note or memory to save/update in the Vault. Populate `noteFileName` (default `voice_note.md`), `noteTitle`, `noteCategory` (`memory`, `index`, or `data`), and `noteContent` (clean Markdown).")
                 appendLine("   - `TRIGGER_SKILL`: if the user asks to run or trigger any stored skill or system command (e.g. `/plan-day`, `/numbers`, `/inbox`, `/wallpaper`, `/hardware`, `/protocol`, `/call`, `/message`, `/schedule`). Populate `skillCommand` starting with `/`.")
                 appendLine("   - `TASK_RESPONSE`: for general questions, summaries, or business tasks grounded in the Vault.")
                 appendLine("3. Provide a concise, natural `spokenResponse` (1-3 sentences) suitable for Android TextToSpeech read-out.")
@@ -360,7 +365,8 @@ class GeminiService {
             val normalizedFileName = if (rawFileName.contains(".")) rawFileName else "$rawFileName.md"
             val noteTitle = json.optString("noteTitle", "Voice Note").trim().ifBlank { "Voice Note" }
             val noteCategory = json.optString("noteCategory", "memory").trim().ifBlank { "memory" }
-            val noteContent = json.optString("noteContent", transcript).trim().ifBlank { transcript }
+            val noteContent = json.optString("noteContent", transcript).trim()
+            val searchQuery = json.optString("searchQuery", "").trim()
             val rawSkillCmd = json.optString("skillCommand", "").trim()
             val normalizedSkillCmd = if (rawSkillCmd.isNotBlank() && !rawSkillCmd.startsWith("/")) {
                 "/$rawSkillCmd"
@@ -369,7 +375,11 @@ class GeminiService {
             }
             val spokenResponse = json.optString(
                 "spokenResponse",
-                if (actionType == "SAVE_NOTE") "Saved note to $normalizedFileName." else "Command processed."
+                when (actionType) {
+                    "CREATE_NEW_NOTE", "SAVE_NOTE" -> "Saved note to $normalizedFileName."
+                    "SEARCH_VAULT" -> "Searching Vault for $searchQuery."
+                    else -> "Command processed."
+                }
             ).trim()
 
             Result.success(
@@ -380,6 +390,7 @@ class GeminiService {
                     noteTitle = noteTitle,
                     noteCategory = noteCategory,
                     noteContent = noteContent,
+                    searchQuery = searchQuery,
                     skillCommand = normalizedSkillCmd,
                     spokenResponse = spokenResponse
                 )

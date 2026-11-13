@@ -73,6 +73,9 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.JarvisEngineMode
 import com.example.data.model.Skill
 import com.example.data.model.VaultNote
+import com.example.ui.components.Jarvis3DProceduralCore
+import com.example.ui.components.JarvisCoreState
+import com.example.ui.components.VisualEffectsMode
 import com.example.ui.theme.JarvisAmber
 import com.example.ui.theme.JarvisEmerald
 import com.example.ui.theme.JarvisPurple
@@ -93,7 +96,9 @@ fun EngineScreen(
     onStopTts: () -> Unit,
     onClearHistory: () -> Unit,
     onNavigateToVault: () -> Unit,
-    onToggleAudioRecordVoice: () -> Unit = {}
+    onToggleAudioRecordVoice: () -> Unit = {},
+    onOpenLiveVoiceTab: () -> Unit = {},
+    onSelectVisualEffectsMode: (VisualEffectsMode) -> Unit = {}
 ) {
     val context = LocalContext.current
     var promptInput by remember { mutableStateOf("") }
@@ -108,6 +113,27 @@ fun EngineScreen(
         if (granted) {
             onToggleAudioRecordVoice()
         }
+    }
+
+    val handleMicClick = {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            onToggleAudioRecordVoice()
+        } else {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val activeCoreState = when {
+        uiState.pendingConfirmation != null -> JarvisCoreState.CONFIRMATION
+        uiState.isRecordingAudio -> JarvisCoreState.LISTENING
+        uiState.isGenerating || uiState.isProcessingVoiceCommand -> JarvisCoreState.THINKING
+        uiState.isSpeakingTts || uiState.isLiveConnected -> JarvisCoreState.SPEAKING
+        !uiState.hardwareTelemetry.isOnline || uiState.errorBanner != null -> JarvisCoreState.OFFLINE_OR_ERROR
+        else -> JarvisCoreState.STANDBY
     }
 
     LaunchedEffect(messages.size, uiState.streamingText) {
@@ -331,6 +357,17 @@ fun EngineScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(vertical = 8.dp)
         ) {
+            item {
+                Jarvis3DProceduralCore(
+                    coreState = activeCoreState,
+                    audioLevel = uiState.recordingAudioLevel,
+                    visualEffectsMode = uiState.visualEffectsMode,
+                    onSelectVisualEffectsMode = onSelectVisualEffectsMode,
+                    onToggleMic = handleMicClick,
+                    onOpenLiveVoice = onOpenLiveVoiceTab
+                )
+            }
+
             if (messages.isEmpty() && !uiState.isGenerating) {
                 item {
                     QuickLaunchGridCard(
@@ -495,6 +532,8 @@ private fun QuickLaunchGridCard(
             Spacer(modifier = Modifier.height(8.dp))
 
             val starterCommands = listOf(
+                "Create new note" to "Keyword: Create New Note",
+                "Search vault offers" to "Keyword: Search Vault (Offers)",
                 "/plan-day" to "Daily Priority Plan",
                 "/wallpaper Arc Reactor Cyan AMOLED HUD" to "Apply Arc Reactor Wallpaper",
                 "/protocol Work Mode" to "Engage Work Mode Protocol",

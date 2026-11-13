@@ -432,14 +432,23 @@ fun JarvisAuthenticatedShell(
                             onSelectEngineMode = viewModel::setEngineMode,
                             onToggleSearchGrounding = viewModel::toggleSearchGrounding,
                             onToggleMapsGrounding = viewModel::toggleMapsGrounding,
-                            onSendPrompt = viewModel::sendPromptOrSkill,
+                            onSendPrompt = { raw ->
+                                viewModel.sendPromptOrSkill(
+                                    rawInput = raw,
+                                    onNavigateToVault = { selectedTabIndex = JarvisTab.VAULT.ordinal }
+                                )
+                            },
                             onSpeakText = viewModel::speakMessageWithTts,
                             onStopTts = viewModel::stopTts,
                             onClearHistory = viewModel::clearTerminalHistory,
                             onNavigateToVault = { selectedTabIndex = JarvisTab.VAULT.ordinal },
                             onToggleAudioRecordVoice = {
-                                viewModel.toggleAudioRecordVoiceCapture()
-                            }
+                                viewModel.toggleAudioRecordVoiceCapture(
+                                    onNavigateToVault = { selectedTabIndex = JarvisTab.VAULT.ordinal }
+                                )
+                            },
+                            onOpenLiveVoiceTab = { selectedTabIndex = JarvisTab.VOICE.ordinal },
+                            onSelectVisualEffectsMode = viewModel::setVisualEffectsMode
                         )
                     }
                     JarvisTab.VAULT -> {
@@ -464,13 +473,22 @@ fun JarvisAuthenticatedShell(
                             onSearchQueryChange = viewModel::setVaultSearchQuery,
                             onSortOrderChange = viewModel::setVaultSortOrder,
                             onToggleAudioRecordVoice = {
-                                viewModel.toggleAudioRecordVoiceCapture {
-                                    selectedTabIndex = JarvisTab.ENGINE.ordinal
-                                }
+                                viewModel.toggleAudioRecordVoiceCapture(
+                                    onNavigateToVault = { selectedTabIndex = JarvisTab.VAULT.ordinal },
+                                    onSkillTriggered = { selectedTabIndex = JarvisTab.ENGINE.ordinal }
+                                )
                             },
                             onReadNoteSummaryAloud = viewModel::readNoteSummaryAloud,
                             onSpeakText = viewModel::speakMessageWithTts,
-                            onStopTts = viewModel::stopTts
+                            onStopTts = viewModel::stopTts,
+                            onExecuteKeywordPhrase = { phrase ->
+                                viewModel.executeKeywordTrigger(
+                                    rawPhrase = phrase,
+                                    onNavigateToVault = { selectedTabIndex = JarvisTab.VAULT.ordinal },
+                                    onNavigateToEngine = { selectedTabIndex = JarvisTab.ENGINE.ordinal }
+                                )
+                            },
+                            onConsumeOpenNewNoteDialog = viewModel::consumeOpenNewNoteDialogRequest
                         )
                     }
                     JarvisTab.SKILLS -> {
