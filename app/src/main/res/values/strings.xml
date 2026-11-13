@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Jarvis OS</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="jarvis_subtitle">Personal AI Business Operating System</string>
+    <string name="tab_engine">Engine</string>
+    <string name="tab_vault">Vault</string>
+    <string name="tab_skills">Skills</string>
+    <string name="tab_voice">Live Voice</string>
+    <string name="tab_blueprint">4-Step Guide</string>
+    <string name="placeholder_command">Type a prompt or /plan-day, /numbers, /inbox…</string>
+    <string name="speak_response">Speak with Gemini TTS</string>
+    <string name="hold_to_speak">Dictate (Wispr Flow Mode)</string>
+    <string name="start_interview">10-Question Business Interview</string>
+    <string name="create_skill">Teach New Skill</string>
+    <string name="create_note">New Vault Note</string>
+</resources>

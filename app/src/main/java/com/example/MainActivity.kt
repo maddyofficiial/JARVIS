@@ -1,0 +1,424 @@
+package com.example
+
+import android.content.pm.ActivityInfo
+import android.graphics.PixelFormat
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.ai.JarvisAiService
+import com.example.data.auth.UserAuthManager
+import com.example.data.repository.JarvisVaultRepository
+import com.example.data.system.JarvisSystemController
+import com.example.ui.auth.AuthScreen
+import com.example.ui.screens.EngineScreen
+import com.example.ui.screens.LiveVoiceScreen
+import com.example.ui.screens.SkillsScreen
+import com.example.ui.screens.VaultScreen
+import com.example.ui.theme.JarvisEmerald
+import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.viewmodel.JarvisViewModel
+import com.example.util.configureAppCheck
+import com.google.firebase.firestore.FirebaseFirestore
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // CRITICAL: Configure App Check with launch intent BEFORE setContent, ViewModels, or Firebase operations
+        configureAppCheck(this, intent)
+
+        // Ensure explicit RGBA_8888 pixel format and default sRGB colorMode to prevent W/HWUI: Unknown dataspace 0
+        window.setFormat(PixelFormat.RGBA_8888)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
+        }
+
+        enableEdgeToEdge()
+        setContent {
+            MyApplicationTheme {
+                JarvisRootApp()
+            }
+        }
+    }
+}
+
+enum class JarvisTab(val title: String, val icon: ImageVector) {
+    ENGINE("HUD", Icons.Default.Terminal),
+    VAULT("Vault", Icons.Default.FolderSpecial),
+    SKILLS("Skills", Icons.Default.AutoAwesome),
+    VOICE("Voice", Icons.Default.GraphicEq)
+}
+
+@Composable
+fun JarvisRootApp() {
+    val context = LocalContext.current
+    val userAuthManager = remember(context) { UserAuthManager(context) }
+    val currentUser by userAuthManager.observeAuthState()
+        .collectAsStateWithLifecycle(initialValue = userAuthManager.currentUser)
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(
+            onAuthSuccess = {},
+            userAuthManager = userAuthManager
+        )
+    } else {
+        val uid = user.uid
+        val userEmail = user.email ?: ""
+        key(uid) {
+            JarvisAuthenticatedShell(
+                currentUserId = uid,
+                userEmail = userEmail,
+                userAuthManager = userAuthManager
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun JarvisAuthenticatedShell(
+    currentUserId: String,
+    userEmail: String,
+    userAuthManager: UserAuthManager
+) {
+    val scope = rememberCoroutineScope()
+
+    val viewModel: JarvisViewModel = viewModel(
+        key = currentUserId,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                JarvisViewModel(
+                    repository = JarvisVaultRepository(db),
+                    aiService = JarvisAiService(app),
+                    currentUserId = currentUserId,
+                    systemController = JarvisSystemController(app)
+                )
+            }
+        }
+    )
+
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val vaultState by viewModel.vaultNotesState.collectAsStateWithLifecycle()
+    val skillsState by viewModel.skillsState.collectAsStateWithLifecycle()
+    val chatState by viewModel.chatMessagesState.collectAsStateWithLifecycle()
+
+    var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    val selectedTab = JarvisTab.entries[selectedTabIndex]
+
+    if (selectedTabIndex != 0) {
+        BackHandler {
+            selectedTabIndex = 0
+        }
+    }
+
+    val configuration = LocalConfiguration.current
+    val isExpandedScreen = configuration.screenWidthDp >= 600
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        contentWindowInsets = WindowInsets.safeDrawing,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Memory,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "J.A.R.V.I.S.",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = JarvisEmerald.copy(alpha = 0.2f)
+                                ) {
+                                    Text(
+                                        text = "ONLINE · ${uiState.hardwareTelemetry.batteryPercent}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = JarvisEmerald,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (userEmail.isNotBlank()) {
+                                Text(
+                                    text = userEmail,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = {
+                            userAuthManager.launchSignOut(scope)
+                        },
+                        modifier = Modifier.testTag("sign_out_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = "Sign Out",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        },
+        bottomBar = {
+            if (!isExpandedScreen) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    JarvisTab.entries.forEachIndexed { index, tab ->
+                        NavigationBarItem(
+                            selected = selectedTabIndex == index,
+                            onClick = { selectedTabIndex = index },
+                            icon = {
+                                Icon(imageVector = tab.icon, contentDescription = tab.title)
+                            },
+                            label = {
+                                Text(tab.title, style = MaterialTheme.typography.labelMedium)
+                            },
+                            modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (isExpandedScreen) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxHeight()
+                ) {
+                    JarvisTab.entries.forEachIndexed { index, tab ->
+                        NavigationRailItem(
+                            selected = selectedTabIndex == index,
+                            onClick = { selectedTabIndex = index },
+                            icon = { Icon(tab.icon, contentDescription = tab.title) },
+                            label = { Text(tab.title) },
+                            modifier = Modifier.testTag("nav_rail_${tab.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                AnimatedVisibility(visible = uiState.errorBanner != null || uiState.statusBanner != null) {
+                    val isErr = uiState.errorBanner != null
+                    val bannerText = uiState.errorBanner ?: uiState.statusBanner.orEmpty()
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isErr)
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
+                        else
+                            JarvisEmerald.copy(alpha = 0.18f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isErr) MaterialTheme.colorScheme.error else JarvisEmerald
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = bannerText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isErr) MaterialTheme.colorScheme.error else JarvisEmerald,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { viewModel.dismissBanners() },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                when (selectedTab) {
+                    JarvisTab.ENGINE -> {
+                        EngineScreen(
+                            uiState = uiState,
+                            chatState = chatState,
+                            skillsState = skillsState,
+                            vaultState = vaultState,
+                            onSelectEngineMode = viewModel::setEngineMode,
+                            onToggleSearchGrounding = viewModel::toggleSearchGrounding,
+                            onToggleMapsGrounding = viewModel::toggleMapsGrounding,
+                            onSendPrompt = viewModel::sendPromptOrSkill,
+                            onSpeakText = viewModel::speakMessageWithTts,
+                            onStopTts = viewModel::stopTts,
+                            onClearHistory = viewModel::clearTerminalHistory,
+                            onNavigateToVault = { selectedTabIndex = JarvisTab.VAULT.ordinal }
+                        )
+                    }
+                    JarvisTab.VAULT -> {
+                        VaultScreen(
+                            uiState = uiState,
+                            vaultState = vaultState,
+                            skillsState = skillsState,
+                            interviewQuestions = viewModel.interviewQuestions,
+                            onSaveNote = viewModel::saveVaultNote,
+                            onDeleteNote = viewModel::deleteVaultNote,
+                            onCompileInterview = viewModel::compileBusinessInterview,
+                            onRunSkillFromVault = { skill ->
+                                selectedTabIndex = JarvisTab.ENGINE.ordinal
+                                viewModel.sendPromptOrSkill(skill.command)
+                            },
+                            onTeachSkillWithAi = viewModel::teachSkillFromNaturalLanguage,
+                            onGenerateVaultBrief = viewModel::generateVaultBrief,
+                            onEnhanceNoteWithAi = viewModel::enhanceVaultNoteWithAi,
+                            onRunBusinessTask = viewModel::generateVaultBusinessTask,
+                            onClearBusinessTaskResult = viewModel::clearVaultTaskResult,
+                            onSearchQueryChange = viewModel::setVaultSearchQuery,
+                            onSortOrderChange = viewModel::setVaultSortOrder
+                        )
+                    }
+                    JarvisTab.SKILLS -> {
+                        SkillsScreen(
+                            uiState = uiState,
+                            skillsState = skillsState,
+                            onRunSkillWithContext = { skill, extra ->
+                                val fullCmd = if (extra.isNotBlank()) "${skill.command} $extra" else skill.command
+                                selectedTabIndex = JarvisTab.ENGINE.ordinal
+                                viewModel.sendPromptOrSkill(fullCmd)
+                            },
+                            onTeachSkillWithAi = viewModel::teachSkillFromNaturalLanguage,
+                            onSaveManualSkill = viewModel::saveManualSkill,
+                            onDeleteSkill = viewModel::deleteSkill,
+                            onApplyWallpaper = viewModel::applyAiWallpaper,
+                            onRestoreWallpaper = viewModel::restorePreviousWallpaper,
+                            onToggleTorch = viewModel::toggleTorch,
+                            onSetVolume = viewModel::setSystemVolume,
+                            onRunProtocol = viewModel::runSystemProtocol,
+                            onToggleSiren = viewModel::toggleEmergencySiren
+                        )
+                    }
+                    JarvisTab.VOICE -> {
+                        LiveVoiceScreen(
+                            uiState = uiState,
+                            onConnectLive = viewModel::connectLiveSession,
+                            onDisconnectLive = viewModel::disconnectLiveSession,
+                            onSendLiveText = viewModel::sendLiveTextPrompt,
+                            onSpeakWithTts = viewModel::speakMessageWithTts
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

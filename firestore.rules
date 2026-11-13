@@ -1,0 +1,131 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidVaultNote(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 100 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.category is string && (data.category == 'memory' || data.category == 'index' || data.category == 'data') &&
+             data.content is string && data.content.size() <= 20000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSkill(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.command is string && data.command.size() >= 1 && data.command.size() <= 60 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 500 &&
+             data.instructions is string && data.instructions.size() >= 1 && data.instructions.size() <= 10000 &&
+             data.requiredFiles is string && data.requiredFiles.size() <= 500 &&
+             data.runCount is int && data.runCount >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.role is string && (data.role == 'user' || data.role == 'model' || data.role == 'system') &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 30000 &&
+             data.modelUsed is string && data.modelUsed.size() >= 1 && data.modelUsed.size() <= 80 &&
+             data.skillCommand is string && data.skillCommand.size() <= 60 &&
+             data.groundingSummary is string && data.groundingSummary.size() <= 5000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/vault_notes/{noteId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(noteId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(noteId) &&
+                       incoming().keys().hasAll(['userId', 'fileName', 'title', 'category', 'content', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'fileName', 'title', 'category', 'content', 'createdAt', 'updatedAt']) &&
+                       isValidVaultNote(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(noteId) &&
+                       isValidVaultNote(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'title', 'category', 'content', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(noteId);
+    }
+
+    match /users/{userId}/skills/{skillId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(skillId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(skillId) &&
+                       incoming().keys().hasAll(['userId', 'command', 'name', 'description', 'instructions', 'requiredFiles', 'runCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'command', 'name', 'description', 'instructions', 'requiredFiles', 'runCount', 'createdAt', 'updatedAt']) &&
+                       isValidSkill(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(skillId) &&
+                       isValidSkill(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['command', 'name', 'description', 'instructions', 'requiredFiles', 'runCount', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(skillId);
+    }
+
+    match /users/{userId}/chat_messages/{messageId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(messageId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(messageId) &&
+                       incoming().keys().hasAll(['userId', 'role', 'content', 'modelUsed', 'skillCommand', 'groundingSummary', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'role', 'content', 'modelUsed', 'skillCommand', 'groundingSummary', 'createdAt', 'updatedAt']) &&
+                       isValidChatMessage(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(messageId) &&
+                       isValidChatMessage(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['content', 'groundingSummary', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(messageId);
+    }
+  }
+}

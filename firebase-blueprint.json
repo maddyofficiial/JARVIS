@@ -1,0 +1,146 @@
+{
+  "entities": {
+    "VaultNote": {
+      "title": "VaultNote",
+      "description": "A Markdown or CSV file inside the user's My Business Vault (e.g. offers.md, customers.md, voice.md, goals.md, CLAUDE.md, numbers.csv).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "The UID of the authenticated owner."
+        },
+        "fileName": {
+          "type": "string",
+          "description": "The filename in the vault such as offers.md or numbers.csv."
+        },
+        "title": {
+          "type": "string",
+          "description": "Human-readable title of the vault file."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["memory", "index", "data"],
+          "description": "Type of vault file."
+        },
+        "content": {
+          "type": "string",
+          "description": "Markdown or CSV content of the note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "fileName", "title", "category", "content", "createdAt", "updatedAt"]
+    },
+    "Skill": {
+      "title": "Skill",
+      "description": "A personal Jarvis skill instruction file for a specific recurring business job (e.g. /plan-day, /numbers, /inbox).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "The UID of the authenticated owner."
+        },
+        "command": {
+          "type": "string",
+          "description": "Slash command trigger such as /plan-day."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the skill."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short summary of what the skill does."
+        },
+        "instructions": {
+          "type": "string",
+          "description": "Detailed prompt instructions that Jarvis executes when running the skill."
+        },
+        "requiredFiles": {
+          "type": "string",
+          "description": "Comma-separated list of vault filenames this skill reads from."
+        },
+        "runCount": {
+          "type": "integer",
+          "description": "Number of times this skill has been executed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "command", "name", "description", "instructions", "requiredFiles", "runCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A message in the Jarvis OS multi-turn assistant thread.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "The UID of the authenticated owner."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "model", "system"],
+          "description": "Sender role."
+        },
+        "content": {
+          "type": "string",
+          "description": "Message text content."
+        },
+        "modelUsed": {
+          "type": "string",
+          "description": "Gemini model identifier used for this turn."
+        },
+        "skillCommand": {
+          "type": "string",
+          "description": "Optional skill command executed in this turn."
+        },
+        "groundingSummary": {
+          "type": "string",
+          "description": "Optional Google Search or Google Maps grounding citations."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "role", "content", "modelUsed", "skillCommand", "groundingSummary", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/vault_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/VaultNote" },
+      "description": "Stores the user's My Business Vault markdown and CSV notes."
+    },
+    "/users/{userId}/skills/{skillId}": {
+      "schema": { "$ref": "#/entities/Skill" },
+      "description": "Stores the user's custom Jarvis skills."
+    },
+    "/users/{userId}/chat_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Stores the user's Jarvis OS conversation history."
+    }
+  }
+}

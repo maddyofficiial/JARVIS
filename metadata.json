@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis OS",
+  "description": "Personal AI business operating system with vault memory, custom skills, live voice, and Gemini intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
