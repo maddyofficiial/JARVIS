@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -58,6 +59,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -68,8 +70,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -81,6 +86,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,10 +96,12 @@ import com.example.data.model.VaultNote
 import com.example.ui.theme.JarvisAmber
 import com.example.ui.theme.JarvisCyan
 import com.example.ui.theme.JarvisEmerald
+import com.example.ui.theme.JarvisRose
 import com.example.ui.viewmodel.DataState
 import com.example.ui.viewmodel.JarvisUiState
 import com.example.ui.viewmodel.VaultSortOrder
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultScreen(
     uiState: JarvisUiState,
@@ -102,6 +110,7 @@ fun VaultScreen(
     interviewQuestions: List<String>,
     onSaveNote: (String, String, String, String, String?) -> Unit,
     onDeleteNote: (String) -> Unit,
+    onDeleteSkill: (String) -> Unit = {},
     onCompileInterview: (List<String>, () -> Unit) -> Unit,
     onRunSkillFromVault: (Skill) -> Unit = {},
     onTeachSkillWithAi: (String, () -> Unit) -> Unit = { _, done -> done() },
@@ -720,7 +729,7 @@ fun VaultScreen(
                 }
             }
 
-            // 4. Expandable Business Note Cards
+            // 4. Swipe-to-Delete + Expandable Business Note Cards
             when (vaultState) {
                 is DataState.Loading -> {
                     item {
@@ -755,13 +764,23 @@ fun VaultScreen(
                         }
                     } else {
                         items(filteredAndSortedNotes, key = { it.id.ifBlank { it.fileName } }) { note ->
-                            ExpandableVaultNoteCard(
-                                note = note,
-                                isEnhancing = uiState.enhancingNoteId == note.id,
-                                onEnhanceWithAi = { onEnhanceNoteWithAi(note) },
-                                onEdit = { editingNote = note },
-                                onDelete = { if (note.id.isNotBlank()) onDeleteNote(note.id) }
-                            )
+                            VaultSwipeToDeleteContainer(
+                                itemKey = note.id.ifBlank { note.fileName },
+                                testTag = "swipe_delete_note_${note.fileName}",
+                                onDelete = {
+                                    if (note.id.isNotBlank()) {
+                                        onDeleteNote(note.id)
+                                    }
+                                }
+                            ) {
+                                ExpandableVaultNoteCard(
+                                    note = note,
+                                    isEnhancing = uiState.enhancingNoteId == note.id,
+                                    onEnhanceWithAi = { onEnhanceNoteWithAi(note) },
+                                    onEdit = { editingNote = note },
+                                    onDelete = { if (note.id.isNotBlank()) onDeleteNote(note.id) }
+                                )
+                            }
                         }
                     }
                 }
@@ -771,7 +790,7 @@ fun VaultScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
             }
 
-            // 5. Stored Skills Section
+            // 5. Stored Skills Section (Swipe-to-Delete + Expandable)
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -808,15 +827,105 @@ fun VaultScreen(
                 }
                 is DataState.Success -> {
                     items(filteredAndSortedSkills, key = { it.id.ifBlank { it.command } }) { skill ->
-                        VaultSkillCompactCard(
-                            skill = skill,
-                            onRun = { onRunSkillFromVault(skill) }
-                        )
+                        VaultSwipeToDeleteContainer(
+                            itemKey = skill.id.ifBlank { skill.command },
+                            testTag = "swipe_delete_skill_${skill.command}",
+                            onDelete = {
+                                if (skill.id.isNotBlank()) {
+                                    onDeleteSkill(skill.id)
+                                }
+                            }
+                        ) {
+                            VaultSkillCompactCard(
+                                skill = skill,
+                                onRun = { onRunSkillFromVault(skill) },
+                                onDelete = {
+                                    if (skill.id.isNotBlank()) {
+                                        onDeleteSkill(skill.id)
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
         }
     }
+}
+
+/**
+ * Reusable Material 3 SwipeToDismissBox wrapper for Vault notes and skills.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun VaultSwipeToDeleteContainer(
+    itemKey: String,
+    testTag: String,
+    onDelete: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { dismissValue ->
+            if (dismissValue == SwipeToDismissBoxValue.EndToStart ||
+                dismissValue == SwipeToDismissBoxValue.StartToEnd
+            ) {
+                onDelete()
+                true
+            } else {
+                false
+            }
+        }
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag),
+        backgroundContent = {
+            val isDismissing = dismissState.targetValue != SwipeToDismissBoxValue.Settled
+            val bgColor by animateColorAsState(
+                targetValue = if (isDismissing) JarvisRose.copy(alpha = 0.85f) else Color.Transparent,
+                label = "swipe_delete_bg_$itemKey"
+            )
+            val alignment = when (dismissState.dismissDirection) {
+                SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                else -> Alignment.CenterEnd
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(bgColor)
+                    .padding(horizontal = 20.dp),
+                contentAlignment = alignment
+            ) {
+                if (isDismissing) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete",
+                            tint = Color.White
+                        )
+                        Text(
+                            text = "Delete",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        },
+        content = {
+            content()
+        }
+    )
 }
 
 /**
@@ -1017,17 +1126,15 @@ fun ExpandableVaultNoteCard(
                                 )
                             }
 
-                            if (!isIndex) {
-                                IconButton(
-                                    onClick = onDelete,
-                                    modifier = Modifier.testTag("delete_note_${note.fileName}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = "Delete ${note.fileName}",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                            IconButton(
+                                onClick = onDelete,
+                                modifier = Modifier.testTag("delete_note_${note.fileName}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Delete ${note.fileName}",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -1041,7 +1148,7 @@ fun ExpandableVaultNoteCard(
 private fun VaultStatPill(
     label: String,
     value: String,
-    accent: androidx.compose.ui.graphics.Color,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -1069,7 +1176,8 @@ private fun VaultStatPill(
 @Composable
 private fun VaultSkillCompactCard(
     skill: Skill,
-    onRun: () -> Unit
+    onRun: () -> Unit,
+    onDelete: () -> Unit = {}
 ) {
     var expanded by rememberSaveable(skill.id, skill.command) { mutableStateOf(false) }
 
@@ -1113,7 +1221,9 @@ private fun VaultSkillCompactCard(
                             text = skill.name,
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Spacer(modifier = Modifier.height(4.dp))
@@ -1154,11 +1264,28 @@ private fun VaultSkillCompactCard(
                         )
                     }
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${skill.requiredFiles} · Runs: ${skill.runCount}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${skill.requiredFiles} · Runs: ${skill.runCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("vault_delete_skill_${skill.command}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete ${skill.command}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }

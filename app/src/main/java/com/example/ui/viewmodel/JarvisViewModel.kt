@@ -11,7 +11,10 @@ import com.example.data.model.JarvisEngineMode
 import com.example.data.model.Skill
 import com.example.data.model.VaultNote
 import com.example.data.repository.JarvisVaultRepository
+import com.example.data.system.ActionRiskLevel
 import com.example.data.system.JarvisSystemController
+import com.example.data.system.PendingActionConfirmation
+import com.example.data.system.PrivacyMode
 import com.example.data.system.SystemHardwareTelemetry
 import com.example.data.system.WallpaperTarget
 import com.google.firebase.ai.type.LiveSession
@@ -66,6 +69,7 @@ data class JarvisUiState(
     val isCompilingInterview: Boolean = false,
     val statusBanner: String? = null,
     val errorBanner: String? = null,
+    val canUndoDelete: Boolean = false,
     // Vault Dashboard search, sort & GeminiService state
     val vaultSearchQuery: String = "",
     val vaultSortOrder: VaultSortOrder = VaultSortOrder.MOST_RECENT,
@@ -74,8 +78,10 @@ data class JarvisUiState(
     val enhancingNoteId: String? = null,
     val vaultTaskResult: String? = null,
     val isRunningVaultTask: Boolean = false,
-    // System & Wallpaper Studio state (S01-S18)
+    // System, Privacy, Confirmation Gate & Wallpaper Studio state
     val hardwareTelemetry: SystemHardwareTelemetry = SystemHardwareTelemetry(),
+    val privacyMode: PrivacyMode = PrivacyMode.PRIVATE,
+    val pendingConfirmation: PendingActionConfirmation? = null,
     val isApplyingWallpaper: Boolean = false,
     val lastWallpaperSummary: String? = null,
     // Live Voice session state
@@ -151,6 +157,10 @@ class JarvisViewModel(
     @OptIn(PublicPreviewAPI::class)
     private var activeLiveSession: LiveSession? = null
     private var liveReceiveJob: Job? = null
+    private var activeGenerationJob: Job? = null
+
+    private var lastDeletedNote: VaultNote? = null
+    private var lastDeletedSkill: Skill? = null
 
     val interviewQuestions = listOf(
         "1. Business Name & One-Line Core Summary",
@@ -180,6 +190,45 @@ class JarvisViewModel(
         _uiState.update { it.copy(hardwareTelemetry = controller.readTelemetry()) }
     }
 
+    fun cyclePrivacyMode() {
+        val next = when (_uiState.value.privacyMode) {
+            PrivacyMode.PRIVATE -> PrivacyMode.HEADPHONES_ONLY
+            PrivacyMode.HEADPHONES_ONLY -> PrivacyMode.PUBLIC_SAFE
+            PrivacyMode.PUBLIC_SAFE -> PrivacyMode.PRIVATE
+        }
+        if (next == PrivacyMode.PUBLIC_SAFE) {
+            stopTts()
+        }
+        _uiState.update {
+            it.copy(
+                privacyMode = next,
+                statusBanner = "Privacy Mode: ${next.label}"
+            )
+        }
+    }
+
+    /**
+     * Universal Immediate Stop Interrupt: halts generation, TTS, Live Voice, Siren, and Cruise Scroll.
+     */
+    fun stopAllActiveWork() {
+        activeGenerationJob?.cancel()
+        activeGenerationJob = null
+        aiService.stopAudioPlayback()
+        systemController?.stopAllSystemJobs()
+        disconnectLiveSession()
+        refreshHardwareTelemetry()
+        _uiState.update {
+            it.copy(
+                isGenerating = false,
+                isSpeakingTts = false,
+                ttsStatusMessage = null,
+                activeSkillBanner = null,
+                pendingConfirmation = null,
+                statusBanner = "Stopped all active tasks"
+            )
+        }
+    }
+
     fun setEngineMode(mode: JarvisEngineMode) {
         _uiState.update { it.copy(engineMode = mode, errorBanner = null) }
     }
@@ -193,7 +242,7 @@ class JarvisViewModel(
     }
 
     fun dismissBanners() {
-        _uiState.update { it.copy(statusBanner = null, errorBanner = null) }
+        _uiState.update { it.copy(statusBanner = null, errorBanner = null, canUndoDelete = false) }
     }
 
     fun setVaultSearchQuery(query: String) {
@@ -202,6 +251,79 @@ class JarvisViewModel(
 
     fun setVaultSortOrder(order: VaultSortOrder) {
         _uiState.update { it.copy(vaultSortOrder = order) }
+    }
+
+    // --- CONFIRMATION & READ-BACK GATE FOR EXTERNAL / DESTRUCTIVE ACTIONS ---
+
+    fun requestExternalActionConfirmation(
+        title: String,
+        targetSummary: String,
+        payloadText: String,
+        riskLevel: ActionRiskLevel,
+        actionType: String
+    ) {
+        _uiState.update {
+            it.copy(
+                pendingConfirmation = PendingActionConfirmation(
+                    title = title,
+                    targetSummary = targetSummary,
+                    payloadText = payloadText,
+                    riskLevel = riskLevel,
+                    actionType = actionType
+                )
+            )
+        }
+    }
+
+    fun cancelPendingAction() {
+        _uiState.update {
+            it.copy(
+                pendingConfirmation = null,
+                statusBanner = "Action cancelled"
+            )
+        }
+    }
+
+    fun confirmPendingAction(editedTarget: String, editedPayload: String) {
+        val pending = _uiState.value.pendingConfirmation ?: return
+        _uiState.update { it.copy(pendingConfirmation = null) }
+        val controller = systemController
+
+        viewModelScope.launch {
+            when (pending.actionType) {
+                "CALL" -> {
+                    val res = controller?.placeCallOrOpenDialer(editedTarget, speakerphone = true)
+                    _uiState.update {
+                        it.copy(statusBanner = res?.getOrNull() ?: "Dialer opened for $editedTarget")
+                    }
+                }
+                "WHATSAPP" -> {
+                    val res = controller?.sendWhatsAppOrSms(editedTarget, editedPayload, preferWhatsApp = true)
+                    _uiState.update {
+                        it.copy(statusBanner = res?.getOrNull() ?: "WhatsApp draft opened")
+                    }
+                }
+                "SMS" -> {
+                    val res = controller?.sendWhatsAppOrSms(editedTarget, editedPayload, preferWhatsApp = false)
+                    _uiState.update {
+                        it.copy(statusBanner = res?.getOrNull() ?: "SMS draft opened")
+                    }
+                }
+                "SAFE_DELETE" -> {
+                    repository.clearChatHistory()
+                    _uiState.update {
+                        it.copy(statusBanner = "Session history cleared")
+                    }
+                }
+                "SIREN" -> {
+                    val active = controller?.toggleEmergencySiren(viewModelScope) == true
+                    refreshHardwareTelemetry()
+                    _uiState.update {
+                        it.copy(statusBanner = if (active) "Security Siren Active" else "Security Siren Stopped")
+                    }
+                }
+            }
+        }
     }
 
     // --- SYSTEM & WALLPAPER STUDIO ACTIONS (S01-S18) ---
@@ -217,7 +339,8 @@ class JarvisViewModel(
                         it.copy(
                             isApplyingWallpaper = false,
                             lastWallpaperSummary = "${item.prompt} (${item.target.label})",
-                            statusBanner = "Wallpaper applied to ${item.target.label}"
+                            statusBanner = "Wallpaper applied to ${item.target.label}",
+                            canUndoDelete = false
                         )
                     }
                 }
@@ -240,7 +363,8 @@ class JarvisViewModel(
                     _uiState.update {
                         it.copy(
                             lastWallpaperSummary = "${item.prompt} (${item.target.label})",
-                            statusBanner = "Previous wallpaper restored"
+                            statusBanner = "Previous wallpaper restored",
+                            canUndoDelete = false
                         )
                     }
                 }
@@ -257,7 +381,7 @@ class JarvisViewModel(
         controller.toggleTorch()
             .onSuccess { isOn ->
                 refreshHardwareTelemetry()
-                _uiState.update { it.copy(statusBanner = if (isOn) "Torch ON" else "Torch OFF") }
+                _uiState.update { it.copy(statusBanner = if (isOn) "Torch ON" else "Torch OFF", canUndoDelete = false) }
             }
             .onFailure { e ->
                 _uiState.update { it.copy(errorBanner = e.localizedMessage ?: "Torch unavailable") }
@@ -269,7 +393,7 @@ class JarvisViewModel(
         controller.setMediaVolumePercent(percent)
             .onSuccess { applied ->
                 refreshHardwareTelemetry()
-                _uiState.update { it.copy(statusBanner = "Volume set to $applied%") }
+                _uiState.update { it.copy(statusBanner = "Volume set to $applied%", canUndoDelete = false) }
             }
     }
 
@@ -279,7 +403,7 @@ class JarvisViewModel(
             controller.executeProtocol(protocolName)
                 .onSuccess { summary ->
                     refreshHardwareTelemetry()
-                    _uiState.update { it.copy(statusBanner = summary) }
+                    _uiState.update { it.copy(statusBanner = summary, canUndoDelete = false) }
                 }
                 .onFailure { e ->
                     _uiState.update { it.copy(errorBanner = e.localizedMessage ?: "Protocol failed") }
@@ -292,13 +416,20 @@ class JarvisViewModel(
         val active = controller.toggleEmergencySiren(viewModelScope)
         refreshHardwareTelemetry()
         _uiState.update {
-            it.copy(statusBanner = if (active) "Security Siren & Strobe Active" else "Security Siren Disengaged")
+            it.copy(
+                statusBanner = if (active) "Security Siren & Strobe Active" else "Security Siren Disengaged",
+                canUndoDelete = false
+            )
         }
     }
 
     private suspend fun executeLocalSystemSkillIfMatched(rawInput: String): String? {
-        val controller = systemController ?: return null
         val lower = rawInput.lowercase().trim()
+        if (lower == "stop" || lower == "/stop" || lower == "jarvis stop" || lower == "ruko") {
+            stopAllActiveWork()
+            return "All active tasks stopped."
+        }
+        val controller = systemController ?: return null
         return when {
             lower.startsWith("/wallpaper") || (lower.contains("wallpaper") && (lower.contains("set") || lower.contains("laga") || lower.contains("change") || lower.contains("bana"))) -> {
                 val prompt = rawInput.removePrefix("/wallpaper").trim().ifBlank { "Arc Reactor Cyan Cyber HUD" }
@@ -319,17 +450,46 @@ class JarvisViewModel(
                 result
             }
             lower.startsWith("/siren") -> {
-                val active = controller.toggleEmergencySiren(viewModelScope)
-                refreshHardwareTelemetry()
-                if (active) "Emergency Siren & Strobe activated." else "Emergency Siren stopped."
+                requestExternalActionConfirmation(
+                    title = "Confirm Security Siren",
+                    targetSummary = "Max-Volume Alarm + LED Strobe",
+                    payloadText = "Trigger high-decibel emergency siren and camera strobe.",
+                    riskLevel = ActionRiskLevel.DESTRUCTIVE,
+                    actionType = "SIREN"
+                )
+                "Awaiting confirmation to trigger Security Siren."
             }
             lower.startsWith("/call") -> {
-                val arg = rawInput.removePrefix("/call").trim()
-                controller.placeCallOrOpenDialer(arg, speakerphone = true).getOrNull()
+                val arg = rawInput.removePrefix("/call").trim().ifBlank { "+1" }
+                requestExternalActionConfirmation(
+                    title = "Confirm Outgoing Call",
+                    targetSummary = arg,
+                    payloadText = "Open phone dialer with speakerphone enabled",
+                    riskLevel = ActionRiskLevel.EXTERNAL_SIDE_EFFECT,
+                    actionType = "CALL"
+                )
+                "Read-back confirmation requested for call to $arg."
             }
             lower.startsWith("/message") -> {
-                val arg = rawInput.removePrefix("/message").trim().ifBlank { "Checking in on our project." }
-                controller.sendWhatsAppOrSms("", arg, preferWhatsApp = true).getOrNull()
+                val arg = rawInput.removePrefix("/message").trim().ifBlank { "Following up on our proposal." }
+                requestExternalActionConfirmation(
+                    title = "Confirm Message Draft",
+                    targetSummary = "",
+                    payloadText = arg,
+                    riskLevel = ActionRiskLevel.EXTERNAL_SIDE_EFFECT,
+                    actionType = "WHATSAPP"
+                )
+                "Read-back confirmation requested before opening WhatsApp."
+            }
+            lower.startsWith("/safe-delete") -> {
+                requestExternalActionConfirmation(
+                    title = "Confirm History Cleanup",
+                    targetSummary = "Terminal Session Log",
+                    payloadText = "Clear current command conversation history",
+                    riskLevel = ActionRiskLevel.DESTRUCTIVE,
+                    actionType = "SAFE_DELETE"
+                )
+                "Awaiting confirmation for Safe Delete."
             }
             lower.startsWith("/media") -> {
                 val arg = rawInput.removePrefix("/media").trim()
@@ -357,6 +517,7 @@ class JarvisViewModel(
         val trimmed = rawInput.trim()
         if (trimmed.isBlank() || _uiState.value.isGenerating) return
 
+        refreshHardwareTelemetry()
         val currentNotes = (vaultNotesState.value as? DataState.Success)?.data.orEmpty()
         val currentSkills = (skillsState.value as? DataState.Success)?.data.orEmpty()
         val currentHistory = (chatMessagesState.value as? DataState.Success)?.data.orEmpty()
@@ -371,7 +532,7 @@ class JarvisViewModel(
         val stateSnapshot = _uiState.value
         val effectiveModelLabel = stateSnapshot.engineMode.badge
 
-        viewModelScope.launch {
+        activeGenerationJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isGenerating = true,
@@ -379,7 +540,8 @@ class JarvisViewModel(
                     streamingThoughts = "",
                     streamingGrounding = emptyList(),
                     activeSkillBanner = matchedSkill?.let { s -> "${s.command} · ${s.name}" },
-                    errorBanner = null
+                    errorBanner = null,
+                    canUndoDelete = false
                 )
             }
 
@@ -395,6 +557,28 @@ class JarvisViewModel(
             }
 
             val systemExecutionNote = runCatching { executeLocalSystemSkillIfMatched(trimmed) }.getOrNull()
+
+            // Offline deterministic fallback when device has no internet connection
+            val isDeviceOnline = systemController?.isNetworkOnline() ?: true
+            if (!isDeviceOnline) {
+                val offlineResponse = systemExecutionNote ?: buildOfflineVaultFallback(trimmed, currentNotes, matchedSkill)
+                repository.addChatMessage(
+                    role = "model",
+                    content = offlineResponse,
+                    modelUsed = "OFFLINE",
+                    skillCommand = matchedSkill?.command.orEmpty()
+                )
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        streamingText = "",
+                        streamingThoughts = "",
+                        streamingGrounding = emptyList(),
+                        activeSkillBanner = null
+                    )
+                }
+                return@launch
+            }
 
             val effectivePrompt = if (matchedSkill != null) {
                 val extraContext = trimmed.removePrefix(matchedSkill.command).trim()
@@ -482,14 +666,49 @@ class JarvisViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Jarvis generation failed", e)
+                val fallback = systemExecutionNote ?: buildOfflineVaultFallback(trimmed, currentNotes, matchedSkill)
+                repository.addChatMessage(
+                    role = "model",
+                    content = fallback,
+                    modelUsed = "LOCAL",
+                    skillCommand = matchedSkill?.command.orEmpty()
+                )
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
-                        activeSkillBanner = null,
-                        errorBanner = e.localizedMessage ?: "Request failed."
+                        activeSkillBanner = null
                     )
                 }
             }
+        }
+    }
+
+    private fun buildOfflineVaultFallback(
+        query: String,
+        notes: List<VaultNote>,
+        matchedSkill: Skill?
+    ): String {
+        if (matchedSkill != null) {
+            val relevant = notes.filter { note ->
+                matchedSkill.requiredFiles.contains(note.fileName, ignoreCase = true)
+            }.ifEmpty { notes.take(2) }
+            return buildString {
+                appendLine("[Offline Mode · ${matchedSkill.command}]")
+                relevant.forEach { n ->
+                    appendLine("• ${n.fileName} (${n.title}):")
+                    appendLine(n.content.lines().take(5).joinToString("\n"))
+                }
+            }.trim()
+        }
+        val matchedNote = notes.firstOrNull {
+            it.fileName.contains(query, ignoreCase = true) ||
+                it.title.contains(query, ignoreCase = true) ||
+                it.content.contains(query, ignoreCase = true)
+        } ?: notes.firstOrNull()
+        return if (matchedNote != null) {
+            "[Offline Vault Recall · ${matchedNote.fileName}]\n${matchedNote.content.take(500)}"
+        } else {
+            "[Offline Mode] Command logged. Connect to network for cloud reasoning or use deterministic commands (/hardware, /wallpaper, /protocol, /call, /message, /schedule)."
         }
     }
 
@@ -503,7 +722,7 @@ class JarvisViewModel(
         viewModelScope.launch {
             repository.saveVaultNote(fileName, title, category, content, existingNoteId)
                 .onSuccess {
-                    _uiState.update { it.copy(statusBanner = "Saved $fileName") }
+                    _uiState.update { it.copy(statusBanner = "Saved $fileName", canUndoDelete = false) }
                 }
                 .onFailure { e ->
                     _uiState.update { it.copy(errorBanner = e.localizedMessage ?: "Failed to save note") }
@@ -511,12 +730,96 @@ class JarvisViewModel(
         }
     }
 
+    /**
+     * Deletes a VaultNote and caches a recoverable backup for 1-tap Undo.
+     */
     fun deleteVaultNote(noteId: String) {
+        val currentNotes = (vaultNotesState.value as? DataState.Success)?.data.orEmpty()
+        val targetNote = currentNotes.firstOrNull { it.id == noteId }
         viewModelScope.launch {
             repository.deleteVaultNote(noteId)
+                .onSuccess {
+                    lastDeletedNote = targetNote
+                    lastDeletedSkill = null
+                    _uiState.update {
+                        it.copy(
+                            statusBanner = "Removed ${targetNote?.fileName ?: "note"}",
+                            canUndoDelete = targetNote != null
+                        )
+                    }
+                }
                 .onFailure { e ->
                     _uiState.update { it.copy(errorBanner = e.localizedMessage ?: "Failed to delete note") }
                 }
+        }
+    }
+
+    /**
+     * Deletes a Skill and caches a recoverable backup for 1-tap Undo.
+     */
+    fun deleteSkill(skillId: String) {
+        val currentSkills = (skillsState.value as? DataState.Success)?.data.orEmpty()
+        val targetSkill = currentSkills.firstOrNull { it.id == skillId }
+        viewModelScope.launch {
+            repository.deleteSkill(skillId)
+                .onSuccess {
+                    lastDeletedSkill = targetSkill
+                    lastDeletedNote = null
+                    _uiState.update {
+                        it.copy(
+                            statusBanner = "Removed ${targetSkill?.command ?: "skill"}",
+                            canUndoDelete = targetSkill != null
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    _uiState.update { it.copy(errorBanner = e.localizedMessage ?: "Failed to delete skill") }
+                }
+        }
+    }
+
+    /**
+     * Restores the most recently swipe-deleted VaultNote or Skill back to Firestore.
+     */
+    fun undoLastDelete() {
+        val noteToRestore = lastDeletedNote
+        val skillToRestore = lastDeletedSkill
+        lastDeletedNote = null
+        lastDeletedSkill = null
+
+        viewModelScope.launch {
+            if (noteToRestore != null) {
+                repository.saveVaultNote(
+                    fileName = noteToRestore.fileName,
+                    title = noteToRestore.title,
+                    category = noteToRestore.category,
+                    content = noteToRestore.content,
+                    existingNoteId = noteToRestore.id.ifBlank { null }
+                ).onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            statusBanner = "Restored ${noteToRestore.fileName}",
+                            canUndoDelete = false
+                        )
+                    }
+                }
+            } else if (skillToRestore != null) {
+                repository.saveSkill(
+                    command = skillToRestore.command,
+                    name = skillToRestore.name,
+                    description = skillToRestore.description,
+                    instructions = skillToRestore.instructions,
+                    requiredFiles = skillToRestore.requiredFiles,
+                    existingSkillId = skillToRestore.id.ifBlank { null }
+                ).onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            statusBanner = "Restored ${skillToRestore.command}",
+                            canUndoDelete = false
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -533,7 +836,8 @@ class JarvisViewModel(
                         it.copy(
                             vaultBrief = brief,
                             isGeneratingVaultBrief = false,
-                            statusBanner = "Executive Brief ready"
+                            statusBanner = "Executive Brief ready",
+                            canUndoDelete = false
                         )
                     }
                 }
@@ -566,7 +870,8 @@ class JarvisViewModel(
                         _uiState.update {
                             it.copy(
                                 enhancingNoteId = null,
-                                statusBanner = "Updated ${note.fileName}"
+                                statusBanner = "Updated ${note.fileName}",
+                                canUndoDelete = false
                             )
                         }
                     }.onFailure { err ->
@@ -642,7 +947,8 @@ class JarvisViewModel(
                     _uiState.update {
                         it.copy(
                             isCompilingInterview = false,
-                            statusBanner = "Vault profile files updated"
+                            statusBanner = "Vault profile files updated",
+                            canUndoDelete = false
                         )
                     }
                     onComplete()
@@ -679,7 +985,8 @@ class JarvisViewModel(
                         _uiState.update {
                             it.copy(
                                 isBuildingSkill = false,
-                                statusBanner = "Skill ${blueprint.command} saved"
+                                statusBanner = "Skill ${blueprint.command} saved",
+                                canUndoDelete = false
                             )
                         }
                         onComplete()
@@ -715,17 +1022,11 @@ class JarvisViewModel(
         viewModelScope.launch {
             repository.saveSkill(command, name, description, instructions, requiredFiles, existingId)
                 .onSuccess {
-                    _uiState.update { it.copy(statusBanner = "Skill $command saved") }
+                    _uiState.update { it.copy(statusBanner = "Skill $command saved", canUndoDelete = false) }
                 }
                 .onFailure { e ->
                     _uiState.update { it.copy(errorBanner = e.localizedMessage ?: "Failed to save skill") }
                 }
-        }
-    }
-
-    fun deleteSkill(skillId: String) {
-        viewModelScope.launch {
-            repository.deleteSkill(skillId)
         }
     }
 
@@ -736,6 +1037,16 @@ class JarvisViewModel(
     }
 
     fun speakMessageWithTts(text: String) {
+        refreshHardwareTelemetry()
+        val state = _uiState.value
+        if (state.privacyMode == PrivacyMode.PUBLIC_SAFE) {
+            _uiState.update { it.copy(statusBanner = "Public Mute active — voice output suppressed") }
+            return
+        }
+        if (state.privacyMode == PrivacyMode.HEADPHONES_ONLY && !state.hardwareTelemetry.isHeadsetConnected) {
+            _uiState.update { it.copy(statusBanner = "Connect headphones for voice output in Headphones-Only mode") }
+            return
+        }
         viewModelScope.launch {
             aiService.speakWithGeminiTts(text) { speaking, errorMsg ->
                 _uiState.update {
@@ -911,6 +1222,7 @@ class JarvisViewModel(
     override fun onCleared() {
         super.onCleared()
         aiService.stopAudioPlayback()
+        systemController?.stopAllSystemJobs()
         disconnectLiveSession()
     }
 }

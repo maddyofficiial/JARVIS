@@ -1,11 +1,15 @@
 package com.example.data.system
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.hardware.camera2.CameraManager
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -26,9 +30,33 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 
+enum class PrivacyMode(val label: String) {
+    PRIVATE("Standard"),
+    PUBLIC_SAFE("Public Mute"),
+    HEADPHONES_ONLY("Headphones Only")
+}
+
+enum class ActionRiskLevel(val label: String) {
+    READ_ONLY("Read-Only"),
+    REVERSIBLE("Reversible"),
+    EXTERNAL_SIDE_EFFECT("External Action"),
+    DESTRUCTIVE("Security / Destructive")
+}
+
+data class PendingActionConfirmation(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val title: String,
+    val targetSummary: String,
+    val payloadText: String = "",
+    val riskLevel: ActionRiskLevel,
+    val actionType: String // "CALL", "WHATSAPP", "SMS", "SAFE_DELETE", "SIREN"
+)
+
 data class SystemHardwareTelemetry(
     val batteryPercent: Int = 100,
     val isCharging: Boolean = false,
+    val isOnline: Boolean = true,
+    val isHeadsetConnected: Boolean = false,
     val isTorchOn: Boolean = false,
     val mediaVolumePercent: Int = 70,
     val isSirenActive: Boolean = false,
@@ -37,7 +65,8 @@ data class SystemHardwareTelemetry(
 )
 
 /**
- * Executes all 18 Core J.A.R.V.I.S. System & AI Skills (S01–S18) on Android.
+ * Validated Android system action adapter & 18-Skill executor following the
+ * J.A.R.V.I.S. Blueprint + Gap Analysis Addendum safety architecture.
  */
 class JarvisSystemController(
     private val context: Context,
@@ -47,6 +76,34 @@ class JarvisSystemController(
     private var sirenJob: Job? = null
     private var cruiseScrollJob: Job? = null
     private var activeProtocolName: String? = null
+
+    fun isNetworkOnline(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } else {
+            @Suppress("DEPRECATION")
+            cm.activeNetworkInfo?.isConnected == true
+        }
+    }
+
+    fun isHeadphonesConnected(): Boolean {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            devices.any {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            }
+        } else {
+            false
+        }
+    }
 
     fun readTelemetry(): SystemHardwareTelemetry {
         val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
@@ -66,12 +123,25 @@ class JarvisSystemController(
         return SystemHardwareTelemetry(
             batteryPercent = level,
             isCharging = isCharging,
+            isOnline = isNetworkOnline(),
+            isHeadsetConnected = isHeadphonesConnected(),
             isTorchOn = torchEnabled,
             mediaVolumePercent = volPct,
             isSirenActive = sirenJob?.isActive == true,
             isCruiseScrollActive = cruiseScrollJob?.isActive == true,
             activeProtocol = activeProtocolName
         )
+    }
+
+    /**
+     * Universal Stop Interrupt: stops Siren, Torch strobe, and Cruise Auto-Scroll immediately.
+     */
+    fun stopAllSystemJobs() {
+        sirenJob?.cancel()
+        sirenJob = null
+        cruiseScrollJob?.cancel()
+        cruiseScrollJob = null
+        runCatching { toggleTorch(false) }
     }
 
     /**
@@ -100,24 +170,33 @@ class JarvisSystemController(
     }
 
     /**
-     * S01: Screen Wake & Keyguard WakeLock helper
+     * S01: Screen Wake & Permitted Assistant Surface (requests standard system credential unlock if locked;
+     * never stores or auto-taps PIN/passwords).
      */
-    fun wakeScreenAndKeepOn(activity: Activity?): Result<String> = runCatching {
+    fun wakeScreenAndRequestStandardUnlock(activity: Activity?): Result<String> = runCatching {
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         activity?.runOnUiThread {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 activity.setShowWhenLocked(true)
                 activity.setTurnScreenOn(true)
             }
             activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && km?.isKeyguardLocked == true) {
+                km.requestDismissKeyguard(activity, null)
+            }
         }
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         @Suppress("DEPRECATION")
         val wl = pm?.newWakeLock(
             PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-            "jarvis:sentinel_wake"
+            "jarvis:assistant_wake"
         )
         wl?.acquire(10_000L)
-        "Wake-Lock engaged & Keyguard overlay active"
+        if (km?.isKeyguardLocked == true) {
+            "Screen awake · System unlock requested"
+        } else {
+            "Screen awake · Keep-Screen-On active"
+        }
     }
 
     /**
@@ -139,7 +218,7 @@ class JarvisSystemController(
     }
 
     /**
-     * S06: Telecom Call Dialer + Speakerphone routing
+     * S06: Telecom Call Dialer + Speakerphone routing (invoked after user confirmation)
      */
     fun placeCallOrOpenDialer(phoneOrQuery: String, speakerphone: Boolean = true): Result<String> = runCatching {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -152,11 +231,11 @@ class JarvisSystemController(
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-        "Dialer opened${if (sanitized.isNotBlank()) " for $sanitized" else ""} (Speakerphone: ${if (speakerphone) "ON" else "OFF"})"
+        "Dialer opened${if (sanitized.isNotBlank()) " for $sanitized" else ""}"
     }
 
     /**
-     * S07: WhatsApp & SMS Deep-Link Sender
+     * S07: WhatsApp & SMS Composer Handoff (invoked after user confirmation)
      */
     fun sendWhatsAppOrSms(phone: String, message: String, preferWhatsApp: Boolean = true): Result<String> = runCatching {
         val cleanPhone = phone.filter { it.isDigit() || it == '+' }
@@ -167,7 +246,7 @@ class JarvisSystemController(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(waIntent)
-            "WhatsApp message prepared"
+            "WhatsApp draft opened"
         } else {
             val smsUri = Uri.parse("smsto:$cleanPhone")
             val smsIntent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
@@ -175,7 +254,7 @@ class JarvisSystemController(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(smsIntent)
-            "SMS composer opened"
+            "SMS draft opened"
         }
     }
 
@@ -214,7 +293,7 @@ class JarvisSystemController(
                     .replace("/media", "", ignoreCase = true)
                     .replace("play", "", ignoreCase = true)
                     .trim()
-                    .ifBlank { "Iron Man Jarvis soundtrack" }
+                    .ifBlank { "Jarvis ambient focus music" }
                 val ytIntent = Intent(
                     Intent.ACTION_VIEW,
                     Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(query)}")
@@ -222,7 +301,7 @@ class JarvisSystemController(
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(ytIntent)
-                "Searching media: $query"
+                "Media search: $query"
             }
         }
     }
@@ -237,7 +316,7 @@ class JarvisSystemController(
     /**
      * S12: Schedule Guardian (System Alarm & Timer Intents)
      */
-    fun setSystemAlarm(hour: Int = 8, minutes: Int = 0, label: String = "J.A.R.V.I.S. Briefing"): Result<String> = runCatching {
+    fun setSystemAlarm(hour: Int = 8, minutes: Int = 0, label: String = "J.A.R.V.I.S."): Result<String> = runCatching {
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
             putExtra(AlarmClock.EXTRA_MINUTES, minutes.coerceIn(0, 59))
@@ -269,7 +348,7 @@ class JarvisSystemController(
     }
 
     /**
-     * S15: Multi-Action Protocol Executor (Work Mode, Driving Mode, Sleep Protocol, Combat HUD)
+     * S15: Multi-Action Protocol Executor (Work Mode, Driving Mode, Sleep Protocol, Mark-85)
      */
     suspend fun executeProtocol(protocolName: String): Result<String> {
         return runCatching {
@@ -285,19 +364,19 @@ class JarvisSystemController(
                 lower.contains("drive") || lower.contains("driving") -> {
                     activeProtocolName = "Driving Protocol"
                     runCatching { setMediaVolumePercent(85) }
-                    "Driving Protocol active: Volume 85%, Voice hands-free HUD ready"
+                    "Driving Protocol active: Volume 85%, Hands-free HUD ready"
                 }
-                lower.contains("combat") || lower.contains("iron") || lower.contains("red") -> {
-                    activeProtocolName = "Mark-85 Combat Protocol"
+                lower.contains("combat") || lower.contains("iron") || lower.contains("red") || lower.contains("85") -> {
+                    activeProtocolName = "Mark-85 Protocol"
                     runCatching { setMediaVolumePercent(90) }
                     wallpaperStudio.generateAndApplyWallpaper("Crimson gold Iron Man Mark 85 Arc Reactor armor", WallpaperTarget.BOTH)
-                    "Mark-85 Protocol active: Crimson-Gold Arc Reactor Wallpaper & max HUD telemetry engaged"
+                    "Mark-85 Protocol active: Crimson-Gold Wallpaper & HUD engaged"
                 }
                 else -> {
-                    activeProtocolName = "Work Mode Protocol"
+                    activeProtocolName = "Work Mode"
                     runCatching { setMediaVolumePercent(50) }
                     wallpaperStudio.generateAndApplyWallpaper("Cyan Arc Reactor high-contrast HUD", WallpaperTarget.BOTH)
-                    "Work Mode Protocol active: Volume 50%, Cyan HUD Wallpaper set, Priority Vault loaded"
+                    "Work Mode active: Volume 50%, Cyan HUD Wallpaper set"
                 }
             }
         }
@@ -353,26 +432,23 @@ class JarvisSystemController(
                     val packet = DatagramPacket(packetBytes, packetBytes.size, address, 9)
                     socket.send(packet)
                 }
-                "Wake-on-LAN Magic Packet dispatched to $macAddress"
+                "Wake-on-LAN Magic Packet sent to $macAddress"
             }
         }
 
     companion object {
-        /**
-         * Complete 18-Skill Master Inventory (S01–S18) + Business Vault Skills
-         */
         fun buildBlueprint18Skills(): List<Skill> = listOf(
             Skill(
                 command = "/wake-unlock",
-                name = "S01 · Biometric Wake & Unlock",
-                description = "Wakes screen, acquires WakeLock, and activates lockscreen HUD overlay.",
-                instructions = "Execute WAKE_AND_UNLOCK: wake screen via PowerManager WakeLock, enable showWhenLocked & turnScreenOn, and prepare voice verification.",
-                requiredFiles = "SYSTEM · WAKE_AND_UNLOCK"
+                name = "S01 · Screen Wake & Assistant Surface",
+                description = "Wakes screen, enables assistant overlay, and requests standard system credential unlock.",
+                instructions = "Execute WAKE_ASSISTANT_SURFACE: wake screen via PowerManager, show permitted assistant surface, and use KeyguardManager.requestDismissKeyguard for standard credential unlock.",
+                requiredFiles = "SYSTEM · WAKE_ASSISTANT_SURFACE"
             ),
             Skill(
                 command = "/hud-voice",
                 name = "S02 · Sci-Fi HUD & Voice Engine",
-                description = "120Hz audio-reactive rotating Arc-Reactor HUD with J.A.R.V.I.S. voice synthesis.",
+                description = "Rotating Arc-Reactor HUD with online/offline voice synthesis.",
                 instructions = "Activate HUD_VOICE_ENGINE: switch to real-time rotating Arc-Reactor visualizer and speak response aloud.",
                 requiredFiles = "SYSTEM · HUD_VOICE_ENGINE"
             ),
@@ -380,7 +456,7 @@ class JarvisSystemController(
                 command = "/wallpaper",
                 name = "S03 · AI Wallpaper & Lockscreen Studio",
                 description = "Generates a 9:16 AMOLED sci-fi wallpaper and applies it to Home, Lockscreen, or Both.",
-                instructions = "Execute GENERATE_SET_WALLPAPER: expand user prompt into a 9:16 AMOLED visual theme, render sRGB Bitmap, and apply via WallpaperManager to Home, Lockscreen, or Both.",
+                instructions = "Execute GENERATE_SET_WALLPAPER: expand user prompt into a 9:16 AMOLED visual theme, render sRGB Bitmap, and apply via WallpaperManager to Home, Lockscreen, or Both with undo support.",
                 requiredFiles = "SYSTEM · GENERATE_SET_WALLPAPER"
             ),
             Skill(
@@ -392,37 +468,37 @@ class JarvisSystemController(
             ),
             Skill(
                 command = "/ui-agent",
-                name = "S05 · Autonomous UI Node Agent",
-                description = "Navigates apps, clicks UI actions, and dispatches system-wide intents.",
-                instructions = "Execute UI_NODE_AGENT: parse target app or action from user command and launch or navigate directly.",
+                name = "S05 · App & System Navigation Agent",
+                description = "Opens apps, system settings panels, and navigates supported screens.",
+                instructions = "Execute UI_NODE_AGENT: parse target app or system panel from user command and launch directly.",
                 requiredFiles = "SYSTEM · UI_NODE_AGENT"
             ),
             Skill(
                 command = "/call",
-                name = "S06 · Phone Call & Speaker Control",
-                description = "Places phone calls with automatic speakerphone routing.",
-                instructions = "Execute TELECOM_CALL_MANAGER: enable speakerphone routing and dial the requested contact or number.",
+                name = "S06 · Call Handoff & Speaker Control",
+                description = "Confirms recipient and opens phone dialer with speakerphone routing.",
+                instructions = "Execute TELECOM_CALL_MANAGER: confirm target number/contact, enable speakerphone routing, and open ACTION_DIAL.",
                 requiredFiles = "SYSTEM · TELECOM_CALL_MANAGER"
             ),
             Skill(
                 command = "/message",
-                name = "S07 · WhatsApp & SMS Secretary",
-                description = "Drafts and dispatches WhatsApp or SMS messages in your voice.",
-                instructions = "Execute MESSAGING_AUTOMATOR: draft reply using voice.md and open WhatsApp or SMS deep-link.",
+                name = "S07 · WhatsApp & SMS Draft Secretary",
+                description = "Drafts messages in your voice and opens WhatsApp or SMS after confirmation.",
+                instructions = "Execute MESSAGING_AUTOMATOR: draft reply using voice.md, read back recipient and text for confirmation, and open WhatsApp or SMS composer.",
                 requiredFiles = "voice.md · MESSAGING_AUTOMATOR"
             ),
             Skill(
                 command = "/safe-delete",
-                name = "S08 · Biometric Safe Delete Manager",
-                description = "Clears temporary cache or session logs after security PIN confirmation.",
-                instructions = "Execute SAFE_DELETE_MANAGER: verify confirmation and purge temporary session logs safely.",
+                name = "S08 · Recoverable Delete & Cleanup",
+                description = "Deletes obsolete items or session logs with explicit confirmation and 1-tap Undo.",
+                instructions = "Execute SAFE_DELETE_MANAGER: require explicit user confirmation before deletion and keep recoverable Undo copy.",
                 requiredFiles = "SYSTEM · SAFE_DELETE_MANAGER"
             ),
             Skill(
                 command = "/screen-vision",
-                name = "S09 · Live Screen Vision Inspector",
-                description = "Captures active screen context and analyzes or translates it with Gemini Vision.",
-                instructions = "Execute SCREEN_VISION_INSPECTOR: inspect current screen/vault state and provide a concise breakdown or translation.",
+                name = "S09 · Screen Vision Inspector",
+                description = "Analyzes or translates user-selected screen context with Gemini Vision.",
+                instructions = "Execute SCREEN_VISION_INSPECTOR: inspect current context and provide a concise breakdown or translation.",
                 requiredFiles = "CLAUDE.md · SCREEN_VISION_INSPECTOR"
             ),
             Skill(
@@ -455,7 +531,7 @@ class JarvisSystemController(
             ),
             Skill(
                 command = "/macro",
-                name = "S14 · Watch & Learn Macro Recorder",
+                name = "S14 · Custom Routine Macro Recorder",
                 description = "Saves and replays multi-step custom command macros by voice.",
                 instructions = "Execute MACRO_SKILL_RECORDER: record or replay custom multi-step action sequence.",
                 requiredFiles = "SYSTEM · MACRO_SKILL_RECORDER"
@@ -476,7 +552,7 @@ class JarvisSystemController(
             ),
             Skill(
                 command = "/siren",
-                name = "S17 · Anti-Theft Siren & Strobe Locator",
+                name = "S17 · Security Siren & Strobe Locator",
                 description = "Triggers max-volume emergency alarm siren and camera LED strobe.",
                 instructions = "Execute SECURITY_LOCATOR_SIREN: activate max-volume alarm tone and flashlight strobe.",
                 requiredFiles = "SYSTEM · SECURITY_LOCATOR_SIREN"

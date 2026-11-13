@@ -11,6 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,12 +29,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,15 +48,18 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -73,12 +82,15 @@ import com.example.data.ai.JarvisAiService
 import com.example.data.auth.UserAuthManager
 import com.example.data.repository.JarvisVaultRepository
 import com.example.data.system.JarvisSystemController
+import com.example.data.system.PendingActionConfirmation
 import com.example.ui.auth.AuthScreen
 import com.example.ui.screens.EngineScreen
 import com.example.ui.screens.LiveVoiceScreen
 import com.example.ui.screens.SkillsScreen
 import com.example.ui.screens.VaultScreen
+import com.example.ui.theme.JarvisAmber
 import com.example.ui.theme.JarvisEmerald
+import com.example.ui.theme.JarvisRose
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.JarvisViewModel
 import com.example.util.configureAppCheck
@@ -181,8 +193,23 @@ fun JarvisAuthenticatedShell(
         }
     }
 
+    // Read-Back & Action Confirmation Dialog for External / Destructive Actions (Addendum Section 3)
+    val pendingConfirmation = uiState.pendingConfirmation
+    if (pendingConfirmation != null) {
+        ActionConfirmationDialog(
+            confirmation = pendingConfirmation,
+            onConfirm = { target, payload -> viewModel.confirmPendingAction(target, payload) },
+            onCancel = { viewModel.cancelPendingAction() }
+        )
+    }
+
     val configuration = LocalConfiguration.current
     val isExpandedScreen = configuration.screenWidthDp >= 600
+    val isAnyTaskActive = uiState.isGenerating ||
+        uiState.isSpeakingTts ||
+        uiState.isLiveConnected ||
+        uiState.hardwareTelemetry.isSirenActive ||
+        uiState.hardwareTelemetry.isCruiseScrollActive
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -214,22 +241,23 @@ fun JarvisAuthenticatedShell(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
+                                val isOnline = uiState.hardwareTelemetry.isOnline
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
-                                    color = JarvisEmerald.copy(alpha = 0.2f)
+                                    color = if (isOnline) JarvisEmerald.copy(alpha = 0.2f) else JarvisAmber.copy(alpha = 0.2f)
                                 ) {
                                     Text(
-                                        text = "ONLINE · ${uiState.hardwareTelemetry.batteryPercent}%",
+                                        text = "${if (isOnline) "ONLINE" else "OFFLINE"} · ${uiState.hardwareTelemetry.batteryPercent}%",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = JarvisEmerald,
+                                        color = if (isOnline) JarvisEmerald else JarvisAmber,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
                             }
                             if (userEmail.isNotBlank()) {
                                 Text(
-                                    text = userEmail,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    text = "${userEmail} · ${uiState.privacyMode.label}",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -237,6 +265,30 @@ fun JarvisAuthenticatedShell(
                     }
                 },
                 actions = {
+                    if (isAnyTaskActive) {
+                        IconButton(
+                            onClick = { viewModel.stopAllActiveWork() },
+                            modifier = Modifier.testTag("stop_all_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.StopCircle,
+                                contentDescription = "Stop All",
+                                tint = JarvisRose
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { viewModel.cyclePrivacyMode() },
+                        modifier = Modifier.testTag("privacy_mode_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Privacy Mode: ${uiState.privacyMode.label}",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
                     IconButton(
                         onClick = {
                             userAuthManager.launchSignOut(scope)
@@ -304,6 +356,7 @@ fun JarvisAuthenticatedShell(
                     .weight(1f)
                     .fillMaxHeight()
             ) {
+                // Status / Error Banner with 1-Tap Undo for Swipe-to-Delete
                 AnimatedVisibility(visible = uiState.errorBanner != null || uiState.statusBanner != null) {
                     val isErr = uiState.errorBanner != null
                     val bannerText = uiState.errorBanner ?: uiState.statusBanner.orEmpty()
@@ -324,7 +377,7 @@ fun JarvisAuthenticatedShell(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -334,6 +387,22 @@ fun JarvisAuthenticatedShell(
                                 color = if (isErr) MaterialTheme.colorScheme.error else JarvisEmerald,
                                 modifier = Modifier.weight(1f)
                             )
+
+                            if (uiState.canUndoDelete && !isErr) {
+                                TextButton(
+                                    onClick = { viewModel.undoLastDelete() },
+                                    modifier = Modifier.testTag("undo_delete_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Undo,
+                                        contentDescription = "Undo Delete",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("UNDO", fontWeight = FontWeight.Bold)
+                                }
+                            }
+
                             IconButton(
                                 onClick = { viewModel.dismissBanners() },
                                 modifier = Modifier.size(28.dp)
@@ -374,6 +443,7 @@ fun JarvisAuthenticatedShell(
                             interviewQuestions = viewModel.interviewQuestions,
                             onSaveNote = viewModel::saveVaultNote,
                             onDeleteNote = viewModel::deleteVaultNote,
+                            onDeleteSkill = viewModel::deleteSkill,
                             onCompileInterview = viewModel::compileBusinessInterview,
                             onRunSkillFromVault = { skill ->
                                 selectedTabIndex = JarvisTab.ENGINE.ordinal
@@ -421,4 +491,75 @@ fun JarvisAuthenticatedShell(
             }
         }
     }
+}
+
+@Composable
+private fun ActionConfirmationDialog(
+    confirmation: PendingActionConfirmation,
+    onConfirm: (String, String) -> Unit,
+    onCancel: () -> Unit
+) {
+    var target by remember(confirmation.id) { mutableStateOf(confirmation.targetSummary) }
+    var payload by remember(confirmation.id) { mutableStateOf(confirmation.payloadText) }
+
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = {
+            Text(
+                text = confirmation.title,
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = confirmation.riskLevel.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = JarvisAmber,
+                    fontWeight = FontWeight.Bold
+                )
+                if (confirmation.actionType == "CALL" || confirmation.actionType == "WHATSAPP" || confirmation.actionType == "SMS") {
+                    OutlinedTextField(
+                        value = target,
+                        onValueChange = { target = it },
+                        label = { Text("Recipient / Number") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (confirmation.actionType == "WHATSAPP" || confirmation.actionType == "SMS") {
+                    OutlinedTextField(
+                        value = payload,
+                        onValueChange = { payload = it },
+                        label = { Text("Message") },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Text(
+                        text = payload,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(target, payload) },
+                modifier = Modifier.testTag("confirm_action_button")
+            ) {
+                Text("Confirm")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("cancel_action_button")
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }
