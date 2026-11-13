@@ -8,6 +8,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.GenerateContentResponse
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.Tool
@@ -32,42 +33,31 @@ data class VaultIntelligenceBrief(
 
 data class VoiceActionResolution(
     val transcript: String,
-    val actionType: String, // "SAVE_NOTE", "CREATE_NEW_NOTE", "SEARCH_VAULT", "TRIGGER_SKILL", or "TASK_RESPONSE"
+    val isAddressedToJarvis: Boolean = true,
+    val actionType: String,
+    val targetApp: String = "",
+    val appSubAction: String = "OPEN",
+    val targetQuery: String = "",
+    val messageText: String = "",
     val noteFileName: String = "",
     val noteTitle: String = "",
     val noteCategory: String = "memory",
     val noteContent: String = "",
     val searchQuery: String = "",
     val skillCommand: String = "",
-    val spokenResponse: String = ""
+    val spokenResponse: String = "",
+    val modelUsed: String = "gemini-3.8-flash"
 )
 
 /**
  * Integrates with the Firebase AI Logic SDK (`Firebase.ai`) to power intelligent
  * content generation, structured executive briefings, note enhancement, and
- * multimodal hands-free voice command processing (`AudioRecord` WAV -> Note / Skill / Search)
- * for Jarvis Business Vault tasks.
+ * multimodal hands-free voice command processing (`AudioRecord` WAV -> App Launch / Deep Action /
+ * Screenshot / Unlock / Note / Skill / Search) with automatic multi-model fallback across
+ * `gemini-3.8-flash`, `gemini-4-argon`, `gemini-3.1-flash-lite`, `gemini-2.5-flash`,
+ * `gemini-2.5-pro`, and `gemini-2.0-flash`.
  */
 class GeminiService {
-
-    // Lazy initialization of default and structured Gemini models per Firebase AI Logic guidelines
-    private val defaultBusinessModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = generationConfig {
-                temperature = 0.4f
-            }
-        )
-    }
-
-    private val fastBusinessModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.1-flash-lite",
-            generationConfig = generationConfig {
-                temperature = 0.3f
-            }
-        )
-    }
 
     private val executiveBriefSchema by lazy {
         Schema.obj(
@@ -83,33 +73,45 @@ class GeminiService {
         )
     }
 
-    private val executiveBriefModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = executiveBriefSchema
-            }
-        )
-    }
-
     private val voiceActionSchema by lazy {
         Schema.obj(
             properties = mapOf(
                 "transcript" to Schema.string(description = "Exact transcription of what the user said in the audio recording"),
+                "isAddressedToJarvis" to Schema.boolean(description = "True if the user is speaking to Jarvis or giving a command/question; False if the user is clearly talking to another person in the room (side chatter)"),
                 "actionType" to Schema.enumeration(
-                    values = listOf("SAVE_NOTE", "CREATE_NEW_NOTE", "SEARCH_VAULT", "TRIGGER_SKILL", "TASK_RESPONSE"),
-                    description = "CREATE_NEW_NOTE if the user says 'Create new note' or 'New note', SEARCH_VAULT if the user says 'Search vault' or asks to filter notes by keyword, SAVE_NOTE if dictating note content to save, TRIGGER_SKILL if running a skill/system command, or TASK_RESPONSE for business tasks"
+                    values = listOf(
+                        "OPEN_APP_OR_DEEP_ACTION",
+                        "TAKE_SCREENSHOT",
+                        "WAKE_UNLOCK",
+                        "SLEEP_STOP",
+                        "CONFIRM_ACTION",
+                        "CANCEL_ACTION",
+                        "SAVE_NOTE",
+                        "CREATE_NEW_NOTE",
+                        "SEARCH_VAULT",
+                        "TRIGGER_SKILL",
+                        "TASK_RESPONSE",
+                        "IGNORE_SIDE_TALK"
+                    ),
+                    description = "OPEN_APP_OR_DEEP_ACTION for opening apps or performing actions inside WhatsApp, Instagram, Facebook, YouTube, Spotify, Settings, or any phone app; TAKE_SCREENSHOT for taking a screenshot; WAKE_UNLOCK for waking or unlocking phone; SLEEP_STOP for 'Jarvis stop' or 'chup'; CONFIRM_ACTION for confirming; CANCEL_ACTION for cancelling; CREATE_NEW_NOTE, SEARCH_VAULT, SAVE_NOTE, TRIGGER_SKILL, TASK_RESPONSE, or IGNORE_SIDE_TALK when user is talking to someone else"
                 ),
+                "targetApp" to Schema.string(description = "App name when actionType is OPEN_APP_OR_DEEP_ACTION (e.g. instagram, whatsapp, facebook, youtube, spotify, camera, settings, chrome, maps)"),
+                "appSubAction" to Schema.string(description = "Sub-action inside the app: OPEN, SEARCH, MESSAGE, STORY, REELS, or PLAY"),
+                "targetQuery" to Schema.string(description = "Search query, username, or recipient name/phone for OPEN_APP_OR_DEEP_ACTION"),
+                "messageText" to Schema.string(description = "Message body to send when appSubAction is MESSAGE"),
                 "noteFileName" to Schema.string(description = "Target Vault file name when actionType is SAVE_NOTE or CREATE_NEW_NOTE (e.g. voice_note.md, goals.md, offers.md)"),
                 "noteTitle" to Schema.string(description = "Human-readable title for the note"),
                 "noteCategory" to Schema.string(description = "Category for the note: memory, index, or data"),
                 "noteContent" to Schema.string(description = "Structured Markdown content to save into the Vault note"),
                 "searchQuery" to Schema.string(description = "Keyword query to filter the Vault when actionType is SEARCH_VAULT"),
                 "skillCommand" to Schema.string(description = "Slash command with any arguments when actionType is TRIGGER_SKILL (e.g. /plan-day, /numbers, /inbox, /wallpaper, /hardware torch on, /protocol Work Mode)"),
-                "spokenResponse" to Schema.string(description = "Concise, natural response (1 to 3 sentences) for Jarvis to speak aloud via Android TextToSpeech")
+                "spokenResponse" to Schema.string(description = "Concise, natural response (1 to 2 sentences) for Jarvis to speak aloud via Android TextToSpeech")
             ),
             optionalProperties = listOf(
+                "targetApp",
+                "appSubAction",
+                "targetQuery",
+                "messageText",
                 "noteFileName",
                 "noteTitle",
                 "noteCategory",
@@ -120,21 +122,85 @@ class GeminiService {
         )
     }
 
-    private val voiceActionModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = voiceActionSchema
+    /**
+     * Executes a unary generation call across the multi-model fallback chain so that if the
+     * primary model fails or times out, the next Gemini model takes over automatically.
+     */
+    private suspend fun generateWithModelFallbackChain(
+        preferredModelName: String,
+        schema: Schema? = null,
+        systemInstruction: Content? = null,
+        enableSearchGrounding: Boolean = false,
+        enableMapsGrounding: Boolean = false,
+        highThinking: Boolean = false,
+        timeoutMs: Long = 35_000L,
+        callBlock: suspend (GenerativeModel) -> GenerateContentResponse
+    ): Pair<GenerateContentResponse, String> {
+        val chain = JarvisEngineMode.buildFallbackChain(preferredModelName)
+        var lastException: Exception? = null
+
+        for ((index, candidateModelName) in chain.withIndex()) {
+            try {
+                val useThinking = highThinking && index == 0 && candidateModelName == "gemini-4-carbon"
+                val config = generationConfig {
+                    if (schema != null) {
+                        responseMimeType = "application/json"
+                        responseSchema = schema
+                    } else if (useThinking) {
+                        thinkingConfig = thinkingConfig {
+                            thinkingLevel = ThinkingLevel.HIGH
+                            includeThoughts = true
+                        }
+                    } else {
+                        temperature = 0.35f
+                    }
+                }
+
+                val tools = mutableListOf<Tool>()
+                if (schema == null && index == 0) {
+                    if (enableSearchGrounding) tools.add(Tool.googleSearch())
+                    if (enableMapsGrounding) tools.add(Tool.googleMaps())
+                }
+
+                val model = when {
+                    tools.isNotEmpty() && systemInstruction != null -> Firebase.ai.generativeModel(
+                        modelName = candidateModelName,
+                        generationConfig = config,
+                        tools = tools,
+                        systemInstruction = systemInstruction
+                    )
+                    systemInstruction != null -> Firebase.ai.generativeModel(
+                        modelName = candidateModelName,
+                        generationConfig = config,
+                        systemInstruction = systemInstruction
+                    )
+                    else -> Firebase.ai.generativeModel(
+                        modelName = candidateModelName,
+                        generationConfig = config
+                    )
+                }
+
+                val response = withTimeout(timeoutMs) {
+                    callBlock(model)
+                }
+                return response to candidateModelName
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                lastException = e
+                Log.w(TAG, "Model $candidateModelName timed out; shifting to next fallback model")
+            } catch (e: Exception) {
+                lastException = e
+                Log.w(TAG, "Model $candidateModelName failed (${e.message}); shifting to next fallback model")
             }
-        )
+        }
+        throw lastException ?: IllegalStateException("All Gemini fallback models failed.")
     }
 
     fun buildBusinessVaultContext(
         vaultNotes: List<VaultNote>,
         skills: List<Skill>
     ): String = buildString {
-        appendLine("You are JARVIS, an AI Business Operating System.")
+        appendLine("You are JARVIS, an AI Operating System & Personal Voice Assistant.")
         appendLine("Always read the user's stored Business Vault notes and personal Skills below before generating content.")
         appendLine("Do not invent offers, prices, or facts not present in the Vault; mark missing details as TODO.")
         appendLine()
@@ -159,7 +225,8 @@ class GeminiService {
     }
 
     /**
-     * Generates unary content for a business task grounded in the user's Firestore Vault and Skills.
+     * Generates unary content for a business task grounded in the user's Firestore Vault and Skills,
+     * with automatic multi-model fallback.
      */
     suspend fun generateBusinessTaskContent(
         taskPrompt: String,
@@ -173,35 +240,32 @@ class GeminiService {
             val systemContext = content("system") {
                 text(buildBusinessVaultContext(vaultNotes, skills))
             }
-            val model = buildConfiguredModel(
-                mode = mode,
+            val (response, _) = generateWithModelFallbackChain(
+                preferredModelName = mode.modelName,
+                systemInstruction = systemContext,
                 enableSearchGrounding = enableSearchGrounding,
                 enableMapsGrounding = enableMapsGrounding,
-                systemInstruction = systemContext
-            )
-
-            val response = withTimeout(60_000L) {
+                highThinking = mode == JarvisEngineMode.HIGH_THINKING
+            ) { model ->
                 model.generateContent(taskPrompt)
             }
+
             val text = response.text?.trim().orEmpty()
             if (text.isNotEmpty()) {
                 Result.success(text)
             } else {
                 Result.failure(IllegalStateException("Gemini returned an empty response."))
             }
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Business task generation timed out", e)
-            Result.failure(IllegalStateException("Generation timed out after 60 seconds. Please try again.", e))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Business task generation failed", e)
+            Log.e(TAG, "Business task generation failed across fallback chain", e)
             Result.failure(e)
         }
     }
 
     /**
-     * Streams content generation for a business task to minimize Time-to-First-Token (TTFT).
+     * Streams content generation for a business task with automatic fallback across Gemini models.
      */
     fun streamBusinessTaskContent(
         taskPrompt: String,
@@ -215,26 +279,41 @@ class GeminiService {
             appendLine("=== BUSINESS TASK REQUEST ===")
             appendLine(taskPrompt)
         }
-        val activeModel = when (mode) {
-            JarvisEngineMode.FAST -> fastBusinessModel
-            JarvisEngineMode.STANDARD -> defaultBusinessModel
-            else -> buildConfiguredModel(
-                mode = mode,
-                enableSearchGrounding = false,
-                enableMapsGrounding = false,
-                systemInstruction = null
-            )
-        }
 
-        val accumulated = StringBuilder()
-        withTimeout(60_000L) {
-            activeModel.generateContentStream(fullPrompt).collect { chunk ->
-                val text = chunk.text.orEmpty()
-                if (text.isNotEmpty()) {
-                    accumulated.append(text)
-                    emit(accumulated.toString())
+        val chain = JarvisEngineMode.buildFallbackChain(mode.modelName)
+        var succeeded = false
+        var lastErr: Exception? = null
+
+        for (candidateModel in chain) {
+            try {
+                val model = Firebase.ai.generativeModel(
+                    modelName = candidateModel,
+                    generationConfig = generationConfig { temperature = 0.35f }
+                )
+                val accumulated = StringBuilder()
+                withTimeout(45_000L) {
+                    model.generateContentStream(fullPrompt).collect { chunk ->
+                        val text = chunk.text.orEmpty()
+                        if (text.isNotEmpty()) {
+                            accumulated.append(text)
+                            emit(accumulated.toString())
+                        }
+                    }
                 }
+                if (accumulated.isNotEmpty()) {
+                    succeeded = true
+                    break
+                }
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                lastErr = e
+            } catch (e: Exception) {
+                lastErr = e
+                Log.w(TAG, "Stream fallback shifting from $candidateModel: ${e.message}")
             }
+        }
+        if (!succeeded && lastErr != null) {
+            throw lastErr
         }
     }
 
@@ -252,9 +331,13 @@ class GeminiService {
                 appendLine("Analyze the Business Vault notes and stored Skills above and generate a structured executive intelligence brief for the founder right now.")
             }
 
-            val response = withTimeout(60_000L) {
-                executiveBriefModel.generateContent(prompt)
+            val (response, _) = generateWithModelFallbackChain(
+                preferredModelName = "gemini-3.8-flash",
+                schema = executiveBriefSchema
+            ) { model ->
+                model.generateContent(prompt)
             }
+
             val rawJson = response.text ?: throw IllegalStateException("Model returned empty brief JSON.")
             val json = JSONObject(rawJson)
             val prioritiesJson = json.optJSONArray("topPriorities")
@@ -273,9 +356,6 @@ class GeminiService {
                     recommendedSkillCommand = json.optString("recommendedSkillCommand", "/plan-day")
                 )
             )
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Executive brief generation timed out", e)
-            Result.failure(IllegalStateException("Executive brief timed out after 60 seconds.", e))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -303,8 +383,10 @@ class GeminiService {
         }
 
         return try {
-            val response = withTimeout(60_000L) {
-                defaultBusinessModel.generateContent(prompt)
+            val (response, _) = generateWithModelFallbackChain(
+                preferredModelName = "gemini-3.8-flash"
+            ) { model ->
+                model.generateContent(prompt)
             }
             val updated = response.text?.trim().orEmpty()
             if (updated.isNotEmpty()) {
@@ -312,9 +394,6 @@ class GeminiService {
             } else {
                 Result.failure(IllegalStateException("Model returned empty note update."))
             }
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Vault note enhancement timed out", e)
-            Result.failure(IllegalStateException("Enhancement timed out after 60 seconds.", e))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -325,13 +404,15 @@ class GeminiService {
 
     /**
      * Processes raw WAV audio captured via the Android [android.media.AudioRecord] API
-     * and determines whether to save a Vault note, trigger a Skill, or answer a business task,
-     * returning a structured [VoiceActionResolution] with a spoken summary for TextToSpeech.
+     * using the multi-model fallback chain and resolves whether the user is addressing Jarvis,
+     * opening an app / executing a deep action (WhatsApp, Instagram, Facebook, YouTube, Spotify, Settings),
+     * taking a screenshot, unlocking the phone, saving a note, searching the Vault, or running a skill.
      */
     suspend fun processVoiceAudioCommand(
         wavBytes: ByteArray,
         vaultNotes: List<VaultNote>,
-        skills: List<Skill>
+        skills: List<Skill>,
+        preferredModelName: String = "gemini-3.8-flash"
     ): Result<VoiceActionResolution> {
         return try {
             val promptText = buildString {
@@ -339,13 +420,21 @@ class GeminiService {
                 appendLine()
                 appendLine("Listen to the attached user voice recording (`audio/wav`) in English, Hindi, or Hinglish.")
                 appendLine("1. Transcribe what the user said into `transcript`.")
-                appendLine("2. Determine the user's intent (`actionType`):")
-                appendLine("   - `CREATE_NEW_NOTE`: if the user says 'Create new note', 'New note', or 'Naya note banao'. Populate `noteFileName`, `noteTitle`, `noteCategory`, and `noteContent` if provided.")
-                appendLine("   - `SEARCH_VAULT`: if the user says 'Search vault <keyword>', 'Find in vault <keyword>', or asks to search/filter notes. Populate `searchQuery` with the keyword.")
-                appendLine("   - `SAVE_NOTE`: if the user dictates a note or memory to save/update in the Vault. Populate `noteFileName` (default `voice_note.md`), `noteTitle`, `noteCategory` (`memory`, `index`, or `data`), and `noteContent` (clean Markdown).")
-                appendLine("   - `TRIGGER_SKILL`: if the user asks to run or trigger any stored skill or system command (e.g. `/plan-day`, `/numbers`, `/inbox`, `/wallpaper`, `/hardware`, `/protocol`, `/call`, `/message`, `/schedule`). Populate `skillCommand` starting with `/`.")
-                appendLine("   - `TASK_RESPONSE`: for general questions, summaries, or business tasks grounded in the Vault.")
-                appendLine("3. Provide a concise, natural `spokenResponse` (1-3 sentences) suitable for Android TextToSpeech read-out.")
+                appendLine("2. Set `isAddressedToJarvis`: true if the user is speaking to Jarvis or giving a phone/assistant command; false ONLY if the user is clearly having unrelated side chatter with another human in the room.")
+                appendLine("3. Determine the user's intent (`actionType`):")
+                appendLine("   - `OPEN_APP_OR_DEEP_ACTION`: if the user asks to open any app (WhatsApp, Instagram, Facebook, YouTube, Spotify, Telegram, Snapchat, Maps, Chrome, Camera, Settings, etc.) OR do something inside it (search on Instagram/YouTube, post a Story/Status on Instagram/WhatsApp/Facebook, open Reels, or send a message/DM). Populate `targetApp` (e.g. 'instagram', 'whatsapp', 'facebook', 'youtube', 'spotify', 'settings'), `appSubAction` ('OPEN', 'SEARCH', 'MESSAGE', 'STORY', 'REELS', 'PLAY'), `targetQuery`, and `messageText`.")
+                appendLine("   - `TAKE_SCREENSHOT`: if the user says 'screenshot le', 'ss le', 'take a screenshot', or 'capture screen'.")
+                appendLine("   - `WAKE_UNLOCK`: if the user asks to wake or unlock the phone.")
+                appendLine("   - `SLEEP_STOP`: if the user says 'Jarvis stop', 'ruko', 'chup ho jao', or 'go to sleep'.")
+                appendLine("   - `CONFIRM_ACTION`: if the user says 'confirm', 'haan', 'yes', 'bhej de', or 'send'.")
+                appendLine("   - `CANCEL_ACTION`: if the user says 'cancel', 'mat kar', or 'rehne de'.")
+                appendLine("   - `CREATE_NEW_NOTE`: if the user says 'Create new note', 'New note', or 'Naya note banao'.")
+                appendLine("   - `SEARCH_VAULT`: if the user says 'Search vault <keyword>' or asks to filter notes.")
+                appendLine("   - `SAVE_NOTE`: if the user dictates a note or memory to save in the Vault.")
+                appendLine("   - `TRIGGER_SKILL`: if the user asks to run any stored skill or system command (`/plan-day`, `/numbers`, `/inbox`, `/wallpaper`, `/hardware`, `/protocol`, `/call`, `/schedule`).")
+                appendLine("   - `IGNORE_SIDE_TALK`: if `isAddressedToJarvis` is false.")
+                appendLine("   - `TASK_RESPONSE`: for general questions or business tasks.")
+                appendLine("4. Provide a concise, natural `spokenResponse` (1-2 sentences) in the user's language (Hinglish/English) suitable for Android TextToSpeech.")
             }
 
             val multimodalInput = content {
@@ -353,14 +442,23 @@ class GeminiService {
                 text(promptText)
             }
 
-            val response = withTimeout(60_000L) {
-                voiceActionModel.generateContent(multimodalInput)
+            val (response, usedModel) = generateWithModelFallbackChain(
+                preferredModelName = preferredModelName,
+                schema = voiceActionSchema
+            ) { model ->
+                model.generateContent(multimodalInput)
             }
+
             val rawJson = response.text ?: throw IllegalStateException("Empty voice resolution JSON.")
             val json = JSONObject(rawJson)
 
             val transcript = json.optString("transcript", "").trim()
+            val isAddressed = json.optBoolean("isAddressedToJarvis", true)
             val actionType = json.optString("actionType", "TASK_RESPONSE").trim()
+            val targetApp = json.optString("targetApp", "").trim()
+            val appSubAction = json.optString("appSubAction", "OPEN").trim().ifBlank { "OPEN" }
+            val targetQuery = json.optString("targetQuery", "").trim()
+            val messageText = json.optString("messageText", "").trim()
             val rawFileName = json.optString("noteFileName", "voice_note.md").trim().ifBlank { "voice_note.md" }
             val normalizedFileName = if (rawFileName.contains(".")) rawFileName else "$rawFileName.md"
             val noteTitle = json.optString("noteTitle", "Voice Note").trim().ifBlank { "Voice Note" }
@@ -376,32 +474,38 @@ class GeminiService {
             val spokenResponse = json.optString(
                 "spokenResponse",
                 when (actionType) {
+                    "OPEN_APP_OR_DEEP_ACTION" -> "Opening $targetApp."
+                    "TAKE_SCREENSHOT" -> "Taking screenshot."
+                    "WAKE_UNLOCK" -> "Waking screen."
                     "CREATE_NEW_NOTE", "SAVE_NOTE" -> "Saved note to $normalizedFileName."
                     "SEARCH_VAULT" -> "Searching Vault for $searchQuery."
-                    else -> "Command processed."
+                    else -> "Done."
                 }
             ).trim()
 
             Result.success(
                 VoiceActionResolution(
                     transcript = transcript,
+                    isAddressedToJarvis = isAddressed,
                     actionType = actionType,
+                    targetApp = targetApp,
+                    appSubAction = appSubAction,
+                    targetQuery = targetQuery,
+                    messageText = messageText,
                     noteFileName = normalizedFileName,
                     noteTitle = noteTitle,
                     noteCategory = noteCategory,
                     noteContent = noteContent,
                     searchQuery = searchQuery,
                     skillCommand = normalizedSkillCmd,
-                    spokenResponse = spokenResponse
+                    spokenResponse = spokenResponse,
+                    modelUsed = usedModel
                 )
             )
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Voice audio command timed out", e)
-            Result.failure(IllegalStateException("Voice command processing timed out.", e))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Voice audio command processing failed", e)
+            Log.e(TAG, "Voice audio command processing failed across fallback models", e)
             Result.failure(e)
         }
     }
@@ -417,8 +521,11 @@ class GeminiService {
                 appendLine()
                 appendLine(note.content)
             }
-            val response = withTimeout(30_000L) {
-                fastBusinessModel.generateContent(prompt)
+            val (response, _) = generateWithModelFallbackChain(
+                preferredModelName = "gemini-3.1-flash-lite",
+                timeoutMs = 20_000L
+            ) { model ->
+                model.generateContent(prompt)
             }
             val text = response.text?.trim().orEmpty()
             if (text.isNotEmpty()) {
@@ -438,53 +545,6 @@ class GeminiService {
                     .take(3)
                     .joinToString(". ")
             Result.success(localFallback)
-        }
-    }
-
-    private fun buildConfiguredModel(
-        mode: JarvisEngineMode,
-        enableSearchGrounding: Boolean,
-        enableMapsGrounding: Boolean,
-        systemInstruction: Content?
-    ): GenerativeModel {
-        val tools = mutableListOf<Tool>()
-        if (enableSearchGrounding) tools.add(Tool.googleSearch())
-        if (enableMapsGrounding) tools.add(Tool.googleMaps())
-
-        val modelName = when {
-            mode == JarvisEngineMode.HIGH_THINKING -> "gemini-4-carbon"
-            enableSearchGrounding || enableMapsGrounding -> "gemini-3.8-flash"
-            else -> mode.modelName
-        }
-
-        val config = generationConfig {
-            if (mode == JarvisEngineMode.HIGH_THINKING) {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.HIGH
-                    includeThoughts = true
-                }
-                // Do not set maxOutputTokens when ThinkingLevel.HIGH is enabled
-            } else {
-                temperature = 0.4f
-            }
-        }
-
-        return when {
-            tools.isNotEmpty() && systemInstruction != null -> Firebase.ai.generativeModel(
-                modelName = modelName,
-                generationConfig = config,
-                tools = tools,
-                systemInstruction = systemInstruction
-            )
-            systemInstruction != null -> Firebase.ai.generativeModel(
-                modelName = modelName,
-                generationConfig = config,
-                systemInstruction = systemInstruction
-            )
-            else -> Firebase.ai.generativeModel(
-                modelName = modelName,
-                generationConfig = config
-            )
         }
     }
 }

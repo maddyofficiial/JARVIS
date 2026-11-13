@@ -61,11 +61,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.ui.components.BatteryMonitor
+import com.example.ui.components.Jarvis3DFuturisticLogo
+import com.example.ui.components.JarvisAnimationManager
 import com.example.ui.theme.JarvisAmber
 import com.example.ui.theme.JarvisCyan
 import com.example.ui.theme.JarvisEmerald
 import com.example.ui.theme.JarvisRose
 import com.example.ui.viewmodel.JarvisUiState
+import androidx.compose.ui.platform.LocalView
 
 @Composable
 fun LiveVoiceScreen(
@@ -76,11 +80,14 @@ fun LiveVoiceScreen(
     onSpeakWithTts: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val hostView = LocalView.current
+    val animationManager = remember { JarvisAnimationManager() }
     var liveInput by remember { mutableStateOf("") }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
+        animationManager.triggerMicrophoneHaptic(hostView, activating = true)
         onConnectLive(isGranted)
     }
 
@@ -89,7 +96,7 @@ fun LiveVoiceScreen(
             .fillMaxSize()
             .padding(horizontal = 16.dp)
     ) {
-        // Arc-Reactor Holographic HUD Card (Skill S02 HUD_VOICE_ENGINE)
+        // Arc-Reactor 3D Holographic HUD Card
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -106,13 +113,32 @@ fun LiveVoiceScreen(
                     .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                ArcReactorHudCanvas(
-                    isConnected = uiState.isLiveConnected,
-                    isConnecting = uiState.isLiveConnecting,
-                    isSpeaking = uiState.isSpeakingTts,
-                    isAlert = uiState.hardwareTelemetry.isSirenActive,
-                    modifier = Modifier.size(140.dp)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "LIVE VOICE HUD",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    BatteryMonitor(compact = true)
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Box(contentAlignment = Alignment.Center) {
+                    ArcReactorHudCanvas(
+                        isConnected = uiState.isLiveConnected,
+                        isConnecting = uiState.isLiveConnecting,
+                        isSpeaking = uiState.isSpeakingTts,
+                        isAlert = uiState.hardwareTelemetry.isSirenActive,
+                        modifier = Modifier.size(152.dp)
+                    )
+                    Jarvis3DFuturisticLogo(modifier = Modifier.size(96.dp))
+                }
 
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -137,6 +163,7 @@ fun LiveVoiceScreen(
                                     Manifest.permission.RECORD_AUDIO
                                 ) == PackageManager.PERMISSION_GRANTED
                                 if (granted) {
+                                    animationManager.triggerMicrophoneHaptic(hostView, activating = true)
                                     onConnectLive(true)
                                 } else {
                                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -160,7 +187,10 @@ fun LiveVoiceScreen(
                         }
                     } else {
                         Button(
-                            onClick = onDisconnectLive,
+                            onClick = {
+                                animationManager.triggerRejectOrStopHaptic(hostView)
+                                onDisconnectLive()
+                            },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = JarvisRose,
                                 contentColor = MaterialTheme.colorScheme.onError
@@ -176,8 +206,9 @@ fun LiveVoiceScreen(
 
                     OutlinedButton(
                         onClick = {
+                            animationManager.triggerActionConfirmationHaptic(hostView)
                             onSpeakWithTts(
-                                "J.A.R.V.I.S. online. All eighteen core subsystems and your memory vault are active."
+                                "J.A.R.V.I.S. online. Voice wake, owner voice biometrics, multi-model fallback, and app control are active."
                             )
                         },
                         shape = RoundedCornerShape(12.dp)

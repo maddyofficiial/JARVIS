@@ -45,7 +45,8 @@ data class JarvisStreamUpdate(
     val accumulatedText: String,
     val thoughtSummary: String = "",
     val groundingLinks: List<String> = emptyList(),
-    val isComplete: Boolean = false
+    val isComplete: Boolean = false,
+    val modelUsed: String = "gemini-3.8-flash"
 )
 
 data class GeneratedSkillBlueprint(
@@ -152,8 +153,9 @@ class JarvisAiService(private val appContext: Context) {
         return content("system") { text(vaultBlock) }
     }
 
-    private fun createConfiguredModel(
-        mode: JarvisEngineMode,
+    private fun createConfiguredModelByName(
+        modelName: String,
+        useHighThinking: Boolean,
         enableSearchGrounding: Boolean,
         enableMapsGrounding: Boolean,
         systemInstruction: Content
@@ -166,21 +168,12 @@ class JarvisAiService(private val appContext: Context) {
             tools.add(Tool.googleMaps())
         }
 
-        // Note: Google Search / Maps grounding requires gemini-3.8-flash per specification,
-        // while High Thinking uses gemini-4-carbon with ThinkingLevel.HIGH and NO maxOutputTokens.
-        val effectiveModelName = when {
-            mode == JarvisEngineMode.HIGH_THINKING -> "gemini-4-carbon"
-            enableSearchGrounding || enableMapsGrounding -> "gemini-3.8-flash"
-            else -> mode.modelName
-        }
-
         val config = generationConfig {
-            if (mode == JarvisEngineMode.HIGH_THINKING) {
+            if (useHighThinking && modelName == "gemini-4-carbon") {
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.HIGH
                     includeThoughts = true
                 }
-                // CRITICAL: Do NOT set maxOutputTokens when ThinkingLevel.HIGH is enabled!
             } else {
                 temperature = 0.4f
             }
@@ -188,13 +181,13 @@ class JarvisAiService(private val appContext: Context) {
 
         return if (tools.isEmpty()) {
             Firebase.ai.generativeModel(
-                modelName = effectiveModelName,
+                modelName = modelName,
                 generationConfig = config,
                 systemInstruction = systemInstruction
             )
         } else {
             Firebase.ai.generativeModel(
-                modelName = effectiveModelName,
+                modelName = modelName,
                 generationConfig = config,
                 tools = tools,
                 systemInstruction = systemInstruction
@@ -213,13 +206,6 @@ class JarvisAiService(private val appContext: Context) {
         enableMapsGrounding: Boolean
     ): Flow<JarvisStreamUpdate> = flow {
         val systemInstruction = buildVaultSystemInstruction(vaultNotes, skills, activeSkill)
-        val model = createConfiguredModel(
-            mode = mode,
-            enableSearchGrounding = enableSearchGrounding,
-            enableMapsGrounding = enableMapsGrounding,
-            systemInstruction = systemInstruction
-        )
-
         val chatHistory = history
             .takeLast(14)
             .filter { it.role == "user" || it.role == "model" }
@@ -227,41 +213,76 @@ class JarvisAiService(private val appContext: Context) {
                 content(msg.role) { text(msg.content) }
             }
 
-        val chat = model.startChat(history = chatHistory)
-        val accumulated = StringBuilder()
-        val thoughts = StringBuilder()
-        val groundingSet = linkedSetOf<String>()
+        val preferredModel = when {
+            mode == JarvisEngineMode.HIGH_THINKING -> "gemini-4-carbon"
+            enableSearchGrounding || enableMapsGrounding -> "gemini-3.8-flash"
+            else -> mode.modelName
+        }
+        val fallbackChain = JarvisEngineMode.buildFallbackChain(preferredModel)
+        var lastError: Exception? = null
+        var completedSuccessfully = false
 
-        withTimeout(60_000L) {
-            chat.sendMessageStream(prompt).collect { chunk ->
-                val chunkText = chunk.text.orEmpty()
-                if (chunkText.isNotEmpty()) {
-                    accumulated.append(chunkText)
+        for ((index, candidateModel) in fallbackChain.withIndex()) {
+            val accumulated = StringBuilder()
+            val thoughts = StringBuilder()
+            val groundingSet = linkedSetOf<String>()
+            try {
+                val model = createConfiguredModelByName(
+                    modelName = candidateModel,
+                    useHighThinking = mode == JarvisEngineMode.HIGH_THINKING && index == 0,
+                    enableSearchGrounding = enableSearchGrounding && index == 0,
+                    enableMapsGrounding = enableMapsGrounding && index == 0,
+                    systemInstruction = systemInstruction
+                )
+                val chat = model.startChat(history = chatHistory)
+
+                withTimeout(45_000L) {
+                    chat.sendMessageStream(prompt).collect { chunk ->
+                        val chunkText = chunk.text.orEmpty()
+                        if (chunkText.isNotEmpty()) {
+                            accumulated.append(chunkText)
+                        }
+                        val chunkThought = chunk.thoughtSummary.orEmpty()
+                        if (chunkThought.isNotEmpty()) {
+                            thoughts.append(chunkThought)
+                        }
+                        extractGroundingCitations(chunk, groundingSet)
+                        emit(
+                            JarvisStreamUpdate(
+                                accumulatedText = accumulated.toString(),
+                                thoughtSummary = thoughts.toString(),
+                                groundingLinks = groundingSet.toList(),
+                                isComplete = false,
+                                modelUsed = candidateModel
+                            )
+                        )
+                    }
                 }
-                val chunkThought = chunk.thoughtSummary.orEmpty()
-                if (chunkThought.isNotEmpty()) {
-                    thoughts.append(chunkThought)
-                }
-                extractGroundingCitations(chunk, groundingSet)
+
                 emit(
                     JarvisStreamUpdate(
                         accumulatedText = accumulated.toString(),
                         thoughtSummary = thoughts.toString(),
                         groundingLinks = groundingSet.toList(),
-                        isComplete = false
+                        isComplete = true,
+                        modelUsed = candidateModel
                     )
                 )
+                completedSuccessfully = true
+                break
+            } catch (e: CancellationException) {
+                if (e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+                lastError = e
+                Log.w(TAG, "Stream timed out on $candidateModel; shifting to next fallback model")
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "Stream failed on $candidateModel (${e.message}); shifting to next fallback model")
             }
         }
 
-        emit(
-            JarvisStreamUpdate(
-                accumulatedText = accumulated.toString(),
-                thoughtSummary = thoughts.toString(),
-                groundingLinks = groundingSet.toList(),
-                isComplete = true
-            )
-        )
+        if (!completedSuccessfully && lastError != null) {
+            throw lastError
+        }
     }
 
     private fun extractGroundingCitations(

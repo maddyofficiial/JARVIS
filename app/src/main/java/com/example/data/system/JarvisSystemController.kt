@@ -2,6 +2,7 @@ package com.example.data.system
 
 import android.app.Activity
 import android.app.KeyguardManager
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.hardware.camera2.CameraManager
@@ -66,8 +67,8 @@ data class SystemHardwareTelemetry(
 )
 
 /**
- * Validated Android system action adapter & 18-Skill executor following the
- * J.A.R.V.I.S. Blueprint + Gap Analysis Addendum safety architecture.
+ * Validated Android system action adapter, Universal App/Social Deep-Link Connector,
+ * and 18-Skill executor following the J.A.R.V.I.S. Blueprint + Gap Analysis Addendum.
  */
 class JarvisSystemController(
     private val context: Context,
@@ -172,11 +173,44 @@ class JarvisSystemController(
     }
 
     /**
-     * S01: Screen Wake & Permitted Assistant Surface (requests standard system credential unlock if locked;
-     * never stores or auto-taps PIN/passwords).
+     * S13: Set Ringer Mode (NORMAL, VIBRATE, SILENT)
      */
-    fun wakeScreenAndRequestStandardUnlock(activity: Activity?): Result<String> = runCatching {
+    fun setRingerModeByVoice(modeName: String): Result<String> = runCatching {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val lower = modeName.lowercase()
+        when {
+            lower.contains("vibrate") -> {
+                audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                "Phone set to Vibrate mode"
+            }
+            lower.contains("silent") || lower.contains("mute") || lower.contains("dnd") -> {
+                runCatching {
+                    audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
+                }.onFailure {
+                    audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                }
+                "Phone set to Silent/Vibrate mode"
+            }
+            else -> {
+                audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL
+                "Phone set to Normal Ring mode"
+            }
+        }
+    }
+
+    /**
+     * S01: Screen Wake & Permitted Assistant Surface (wakes screen and requests system unlock).
+     */
+    fun wakeScreenAndRequestStandardUnlock(activity: Activity? = null): Result<String> = runCatching {
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        @Suppress("DEPRECATION")
+        val wl = pm?.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            "jarvis:assistant_wake"
+        )
+        wl?.acquire(15_000L)
+
         activity?.runOnUiThread {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 activity.setShowWhenLocked(true)
@@ -187,18 +221,441 @@ class JarvisSystemController(
                 km.requestDismissKeyguard(activity, null)
             }
         }
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        @Suppress("DEPRECATION")
-        val wl = pm?.newWakeLock(
-            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-            "jarvis:assistant_wake"
-        )
-        wl?.acquire(10_000L)
+
+        // If keyguard is locked and Accessibility is active, swipe up once to bring up unlock prompt
         if (km?.isKeyguardLocked == true) {
-            "Screen awake · System unlock requested"
+            JarvisAccessibilityService.activeInstance?.performScroll(ScrollDirection.DOWN)
+            "Screen woken · Unlock prompt opened"
         } else {
-            "Screen awake · Keep-Screen-On active"
+            "Screen awake · Ready"
         }
+    }
+
+    /**
+     * S09: System Screenshot via [JarvisAccessibilityService.takeScreenshot].
+     */
+    fun takeSystemScreenshot(): Result<String> {
+        val service = JarvisAccessibilityService.activeInstance
+            ?: return Result.failure(
+                IllegalStateException("Enable Jarvis OS in Android Accessibility Settings to capture screenshots by voice.")
+            )
+        return service.takeScreenshot()
+    }
+
+    /**
+     * Universal App Launcher & Deep-Link Connector for Instagram, WhatsApp, Facebook, YouTube,
+     * Spotify, Telegram, Snapchat, Maps, Gmail, Chrome, Camera, Settings, and ANY installed phone app.
+     */
+    fun openAppOrExecuteDeepAction(
+        appNameOrRawCommand: String,
+        subAction: String = "OPEN", // "OPEN", "SEARCH", "MESSAGE", "STORY", "REELS", "PLAY"
+        queryOrTarget: String = "",
+        messageText: String = "",
+        scope: CoroutineScope? = null
+    ): Result<String> = runCatching {
+        val lowerApp = appNameOrRawCommand.trim().lowercase()
+        val actionUpper = subAction.trim().uppercase()
+        val cleanQuery = queryOrTarget.trim()
+        val cleanMsg = messageText.trim()
+
+        // 1. INSTAGRAM CONNECTOR (Open, Search, Story, Reels, DM)
+        if (lowerApp.contains("insta")) {
+            val igPkg = "com.instagram.android"
+            when (actionUpper) {
+                "STORY" -> {
+                    val storyIntent = Intent(Intent.ACTION_VIEW, Uri.parse("instagram://story-camera")).apply {
+                        setPackage(igPkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (!tryStartIntent(storyIntent)) {
+                        launchPackageOrFallbackUrl(igPkg, "https://www.instagram.com/")
+                    }
+                    return@runCatching "Opened Instagram Story Camera"
+                }
+                "REELS" -> {
+                    val reelsIntent = Intent(Intent.ACTION_VIEW, Uri.parse("instagram://reels")).apply {
+                        setPackage(igPkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (!tryStartIntent(reelsIntent)) {
+                        launchPackageOrFallbackUrl(igPkg, "https://www.instagram.com/reels/")
+                    }
+                    return@runCatching "Opened Instagram Reels"
+                }
+                "MESSAGE", "DM" -> {
+                    if (cleanQuery.isNotBlank() && !cleanQuery.contains(" ")) {
+                        val profileIntent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("http://instagram.com/_u/${Uri.encode(cleanQuery.removePrefix("@"))}")
+                        ).apply {
+                            setPackage(igPkg)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (!tryStartIntent(profileIntent)) {
+                            launchPackageOrFallbackUrl(igPkg, "https://www.instagram.com/${Uri.encode(cleanQuery)}/")
+                        }
+                        scheduleAccessibilityInAppAssist(scope, cleanMsg.ifBlank { "Message" }, isSearch = false)
+                        return@runCatching "Opened @$cleanQuery on Instagram for messaging"
+                    } else {
+                        val dmIntent = Intent(Intent.ACTION_VIEW, Uri.parse("instagram://direct-inbox")).apply {
+                            setPackage(igPkg)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (!tryStartIntent(dmIntent)) {
+                            launchPackageOrFallbackUrl(igPkg, "https://www.instagram.com/direct/inbox/")
+                        }
+                        if (cleanQuery.isNotBlank()) {
+                            scheduleAccessibilityInAppAssist(scope, cleanQuery, isSearch = true)
+                        }
+                        return@runCatching "Opened Instagram Direct Messages${if (cleanQuery.isNotBlank()) " · Searching $cleanQuery" else ""}"
+                    }
+                }
+                "SEARCH" -> {
+                    val targetHandle = cleanQuery.removePrefix("@").trim()
+                    if (targetHandle.isNotBlank()) {
+                        val searchUrl = if (!targetHandle.contains(" ")) {
+                            "https://www.instagram.com/${Uri.encode(targetHandle)}/"
+                        } else {
+                            "https://www.instagram.com/explore/search/keyword/?q=${Uri.encode(targetHandle)}"
+                        }
+                        val igView = Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl)).apply {
+                            setPackage(igPkg)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (!tryStartIntent(igView)) {
+                            launchPackageOrFallbackUrl(igPkg, searchUrl)
+                        }
+                        scheduleAccessibilityInAppAssist(scope, targetHandle, isSearch = true)
+                        return@runCatching "Opened Instagram and searched for '$targetHandle'"
+                    } else {
+                        launchPackageOrFallbackUrl(igPkg, "https://www.instagram.com/explore/")
+                        return@runCatching "Opened Instagram Explore"
+                    }
+                }
+                else -> {
+                    launchPackageOrFallbackUrl(igPkg, "https://www.instagram.com/")
+                    return@runCatching "Opened Instagram"
+                }
+            }
+        }
+
+        // 2. WHATSAPP CONNECTOR (Open, Direct Message, Story/Status, Search)
+        if (lowerApp.contains("whatsapp") || lowerApp == "wa") {
+            val waPkg = if (isPackageInstalled("com.whatsapp")) "com.whatsapp" else "com.whatsapp.w4b"
+            when (actionUpper) {
+                "STORY", "STATUS" -> {
+                    launchPackageOrFallbackUrl(waPkg, "https://wa.me/")
+                    scheduleAccessibilityInAppAssist(scope, "Updates", isSearch = false)
+                    return@runCatching "Opened WhatsApp Status / Story tab"
+                }
+                "MESSAGE", "SEND" -> {
+                    val digits = cleanQuery.filter { it.isDigit() || it == '+' }
+                    val textToUse = cleanMsg.ifBlank { cleanQuery }
+                    if (digits.length >= 7) {
+                        val waUri = Uri.parse("https://wa.me/$digits?text=${Uri.encode(cleanMsg)}")
+                        val waIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(waIntent)
+                        return@runCatching "Opened WhatsApp chat for $digits"
+                    } else if (textToUse.isNotBlank()) {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            setPackage(waPkg)
+                            putExtra(Intent.EXTRA_TEXT, textToUse)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (!tryStartIntent(sendIntent)) {
+                            val uriIntent = Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("whatsapp://send?text=${Uri.encode(textToUse)}")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            if (!tryStartIntent(uriIntent)) {
+                                launchPackageOrFallbackUrl(waPkg, "https://wa.me/?text=${Uri.encode(textToUse)}")
+                            }
+                        }
+                        if (cleanQuery.isNotBlank() && cleanMsg.isNotBlank()) {
+                            scheduleAccessibilityInAppAssist(scope, cleanQuery, isSearch = true)
+                        }
+                        return@runCatching "Opened WhatsApp message composer${if (cleanQuery.isNotBlank()) " for $cleanQuery" else ""}"
+                    } else {
+                        launchPackageOrFallbackUrl(waPkg, "https://wa.me/")
+                        return@runCatching "Opened WhatsApp"
+                    }
+                }
+                "SEARCH" -> {
+                    launchPackageOrFallbackUrl(waPkg, "https://wa.me/")
+                    if (cleanQuery.isNotBlank()) {
+                        scheduleAccessibilityInAppAssist(scope, cleanQuery, isSearch = true)
+                    }
+                    return@runCatching "Opened WhatsApp${if (cleanQuery.isNotBlank()) " and searching '$cleanQuery'" else ""}"
+                }
+                else -> {
+                    launchPackageOrFallbackUrl(waPkg, "https://wa.me/")
+                    return@runCatching "Opened WhatsApp"
+                }
+            }
+        }
+
+        // 3. FACEBOOK CONNECTOR (Open, Story, Search, Messenger)
+        if (lowerApp.contains("facebook") || lowerApp == "fb") {
+            val fbPkg = "com.facebook.katana"
+            when (actionUpper) {
+                "STORY" -> {
+                    launchPackageOrFallbackUrl(fbPkg, "https://www.facebook.com/stories/create/")
+                    scheduleAccessibilityInAppAssist(scope, "Create story", isSearch = false)
+                    return@runCatching "Opened Facebook Story Creator"
+                }
+                "SEARCH" -> {
+                    val url = if (cleanQuery.isNotBlank()) {
+                        "https://www.facebook.com/search/top/?q=${Uri.encode(cleanQuery)}"
+                    } else {
+                        "https://www.facebook.com/"
+                    }
+                    launchPackageOrFallbackUrl(fbPkg, url)
+                    return@runCatching "Opened Facebook${if (cleanQuery.isNotBlank()) " search for '$cleanQuery'" else ""}"
+                }
+                "MESSAGE" -> {
+                    if (!launchPackageIfInstalled("com.facebook.orca")) {
+                        launchPackageOrFallbackUrl(fbPkg, "https://www.facebook.com/messages/")
+                    }
+                    return@runCatching "Opened Facebook Messenger"
+                }
+                else -> {
+                    launchPackageOrFallbackUrl(fbPkg, "https://www.facebook.com/")
+                    return@runCatching "Opened Facebook"
+                }
+            }
+        }
+
+        // 4. YOUTUBE CONNECTOR (Open, Search, Play)
+        if (lowerApp.contains("youtube") || lowerApp == "yt") {
+            val ytPkg = "com.google.android.youtube"
+            if (cleanQuery.isNotBlank()) {
+                val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+                    setPackage(ytPkg)
+                    putExtra(SearchManager.QUERY, cleanQuery)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (!tryStartIntent(searchIntent)) {
+                    val webYt = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(cleanQuery)}")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(webYt)
+                }
+                return@runCatching "Opened YouTube for '$cleanQuery'"
+            } else {
+                launchPackageOrFallbackUrl(ytPkg, "https://www.youtube.com/")
+                return@runCatching "Opened YouTube"
+            }
+        }
+
+        // 5. SPOTIFY CONNECTOR
+        if (lowerApp.contains("spotify")) {
+            val spPkg = "com.spotify.music"
+            if (cleanQuery.isNotBlank()) {
+                val spSearch = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(cleanQuery)}")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (!tryStartIntent(spSearch)) {
+                    launchPackageOrFallbackUrl(spPkg, "https://open.spotify.com/search/${Uri.encode(cleanQuery)}")
+                }
+                return@runCatching "Opened Spotify for '$cleanQuery'"
+            } else {
+                launchPackageOrFallbackUrl(spPkg, "https://open.spotify.com/")
+                return@runCatching "Opened Spotify"
+            }
+        }
+
+        // 6. TELEGRAM / SNAPCHAT / TWITTER (X) / GMAIL / MAPS / CHROME / CAMERA / GALLERY / SETTINGS
+        when {
+            lowerApp.contains("telegram") -> {
+                launchPackageOrFallbackUrl("org.telegram.messenger", "https://t.me/")
+                return@runCatching "Opened Telegram"
+            }
+            lowerApp.contains("snapchat") || lowerApp.contains("snap") -> {
+                launchPackageOrFallbackUrl("com.snapchat.android", "https://www.snapchat.com/")
+                return@runCatching "Opened Snapchat"
+            }
+            lowerApp.contains("twitter") || lowerApp == "x" -> {
+                val qUrl = if (cleanQuery.isNotBlank()) {
+                    "https://x.com/search?q=${Uri.encode(cleanQuery)}"
+                } else {
+                    "https://x.com/"
+                }
+                launchPackageOrFallbackUrl("com.twitter.android", qUrl)
+                return@runCatching "Opened X / Twitter"
+            }
+            lowerApp.contains("gmail") || lowerApp.contains("email") || lowerApp.contains("mail") -> {
+                if (!launchPackageIfInstalled("com.google.android.gm")) {
+                    val mailIntent = Intent(Intent.ACTION_VIEW, Uri.parse("mailto:")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartIntent(mailIntent)
+                }
+                return@runCatching "Opened Email / Gmail"
+            }
+            lowerApp.contains("map") || lowerApp.contains("navigation") -> {
+                val mapUri = if (cleanQuery.isNotBlank()) {
+                    Uri.parse("geo:0,0?q=${Uri.encode(cleanQuery)}")
+                } else {
+                    Uri.parse("geo:0,0")
+                }
+                val mapIntent = Intent(Intent.ACTION_VIEW, mapUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (!tryStartIntent(mapIntent)) {
+                    launchPackageOrFallbackUrl(
+                        "com.google.android.apps.maps",
+                        "https://maps.google.com/?q=${Uri.encode(cleanQuery)}"
+                    )
+                }
+                return@runCatching "Opened Google Maps${if (cleanQuery.isNotBlank()) " for '$cleanQuery'" else ""}"
+            }
+            lowerApp.contains("chrome") || lowerApp.contains("browser") || lowerApp.contains("google") -> {
+                val url = if (cleanQuery.isNotBlank()) {
+                    "https://www.google.com/search?q=${Uri.encode(cleanQuery)}"
+                } else {
+                    "https://www.google.com/"
+                }
+                val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(webIntent)
+                return@runCatching "Opened Browser${if (cleanQuery.isNotBlank()) " searching '$cleanQuery'" else ""}"
+            }
+            lowerApp.contains("camera") || lowerApp.contains("photo") || lowerApp.contains("selfie") -> {
+                return@runCatching openCameraScanner().getOrThrow()
+            }
+            lowerApp.contains("gallery") || lowerApp.contains("photos") -> {
+                if (!launchPackageIfInstalled("com.google.android.apps.photos")) {
+                    val galleryIntent = Intent(Intent.ACTION_VIEW).apply {
+                        type = "image/*"
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartIntent(galleryIntent)
+                }
+                return@runCatching "Opened Gallery / Photos"
+            }
+            lowerApp.contains("calculator") || lowerApp.contains("calc") -> {
+                if (!launchPackageIfInstalled("com.google.android.calculator")) {
+                    val calcIntent = Intent(Intent.ACTION_MAIN).apply {
+                        addCategory(Intent.CATEGORY_APP_CALCULATOR)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartIntent(calcIntent)
+                }
+                return@runCatching "Opened Calculator"
+            }
+            lowerApp.contains("calendar") -> {
+                val calIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_APP_CALENDAR)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (!tryStartIntent(calIntent)) {
+                    launchPackageIfInstalled("com.google.android.calendar")
+                }
+                return@runCatching "Opened Calendar"
+            }
+            lowerApp.contains("contact") -> {
+                val contactsIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_APP_CONTACTS)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                tryStartIntent(contactsIntent)
+                return@runCatching "Opened Contacts"
+            }
+            lowerApp.contains("setting") || lowerApp.contains("wifi") || lowerApp.contains("bluetooth") ||
+                lowerApp.contains("hotspot") || lowerApp.contains("location") || lowerApp.contains("display") ||
+                lowerApp.contains("brightness") || lowerApp.contains("sound") || lowerApp.contains("battery") -> {
+                return@runCatching openSystemPanel(cleanQuery.ifBlank { lowerApp }).getOrThrow()
+            }
+        }
+
+        // 7. DYNAMIC INSTALLED APP RESOLVER (Searches all installed launcher apps on the phone)
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val resolveInfos = pm.queryIntentActivities(mainIntent, 0)
+        val matchedResolve = resolveInfos.firstOrNull { info ->
+            val label = info.loadLabel(pm)?.toString()?.lowercase().orEmpty()
+            val pkg = info.activityInfo?.packageName?.lowercase().orEmpty()
+            label == lowerApp || label.contains(lowerApp) || lowerApp.contains(label.takeIf { it.length >= 3 } ?: "___") ||
+                pkg.contains(lowerApp)
+        }
+
+        if (matchedResolve != null) {
+            val targetPkg = matchedResolve.activityInfo.packageName
+            val appLabel = matchedResolve.loadLabel(pm).toString()
+            val launchIntent = pm.getLaunchIntentForPackage(targetPkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (launchIntent != null && tryStartIntent(launchIntent)) {
+                if (cleanQuery.isNotBlank()) {
+                    scheduleAccessibilityInAppAssist(scope, cleanQuery, isSearch = true)
+                }
+                return@runCatching "Opened $appLabel${if (cleanQuery.isNotBlank()) " · '$cleanQuery'" else ""}"
+            }
+        }
+
+        // 8. Final Web Search Fallback so no command ever dead-ends
+        val fallbackSearch = "$appNameOrRawCommand $cleanQuery".trim()
+        val webSearchIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://www.google.com/search?q=${Uri.encode(fallbackSearch)}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(webSearchIntent)
+        "Opened search for '$fallbackSearch'"
+    }
+
+    private fun scheduleAccessibilityInAppAssist(
+        scope: CoroutineScope?,
+        queryOrButton: String,
+        isSearch: Boolean
+    ) {
+        if (scope == null || queryOrButton.isBlank()) return
+        val service = JarvisAccessibilityService.activeInstance ?: return
+        scope.launch {
+            delay(1400L)
+            service.performInAppSearchOrClick(queryOrButton, isTextInput = isSearch)
+        }
+    }
+
+    private fun isPackageInstalled(pkg: String): Boolean {
+        return runCatching {
+            context.packageManager.getLaunchIntentForPackage(pkg) != null
+        }.getOrDefault(false)
+    }
+
+    private fun launchPackageIfInstalled(pkg: String): Boolean {
+        val intent = runCatching { context.packageManager.getLaunchIntentForPackage(pkg) }.getOrNull()
+            ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return tryStartIntent(intent)
+    }
+
+    private fun launchPackageOrFallbackUrl(pkg: String, fallbackUrl: String) {
+        if (!launchPackageIfInstalled(pkg)) {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            tryStartIntent(viewIntent)
+        }
+    }
+
+    private fun tryStartIntent(intent: Intent): Boolean {
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 
     /**
@@ -278,7 +735,7 @@ class JarvisSystemController(
     }
 
     /**
-     * S06: Telecom Call Dialer + Speakerphone routing (invoked after user confirmation)
+     * S06: Telecom Call Dialer + Speakerphone routing
      */
     fun placeCallOrOpenDialer(phoneOrQuery: String, speakerphone: Boolean = true): Result<String> = runCatching {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -291,22 +748,21 @@ class JarvisSystemController(
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-        "Dialer opened${if (sanitized.isNotBlank()) " for $sanitized" else ""}"
+        "Dialer opened${if (sanitized.isNotBlank()) " for $sanitized" else " ($phoneOrQuery)"}"
     }
 
     /**
-     * S07: WhatsApp & SMS Composer Handoff (invoked after user confirmation)
+     * S07: WhatsApp & SMS Composer Handoff
      */
     fun sendWhatsAppOrSms(phone: String, message: String, preferWhatsApp: Boolean = true): Result<String> = runCatching {
         val cleanPhone = phone.filter { it.isDigit() || it == '+' }
         if (preferWhatsApp) {
-            val encoded = Uri.encode(message)
-            val waUri = Uri.parse("https://wa.me/$cleanPhone?text=$encoded")
-            val waIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(waIntent)
-            "WhatsApp draft opened"
+            return openAppOrExecuteDeepAction(
+                appNameOrRawCommand = "whatsapp",
+                subAction = "MESSAGE",
+                queryOrTarget = phone,
+                messageText = message
+            )
         } else {
             val smsUri = Uri.parse("smsto:$cleanPhone")
             val smsIntent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
@@ -314,7 +770,7 @@ class JarvisSystemController(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(smsIntent)
-            "SMS draft opened"
+            "SMS composer opened"
         }
     }
 
@@ -325,7 +781,12 @@ class JarvisSystemController(
         val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        if (!tryStartIntent(intent)) {
+            val fallback = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallback)
+        }
         "Camera scanner launched"
     }
 
@@ -348,20 +809,20 @@ class JarvisSystemController(
                 dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
                 "Toggled media playback"
             }
+            lower.contains("spotify") -> {
+                val q = actionOrQuery.replace("spotify", "", ignoreCase = true)
+                    .replace("play", "", ignoreCase = true)
+                    .trim()
+                openAppOrExecuteDeepAction("spotify", "PLAY", q).getOrThrow()
+            }
             else -> {
                 val query = actionOrQuery
                     .replace("/media", "", ignoreCase = true)
                     .replace("play", "", ignoreCase = true)
+                    .replace("on youtube", "", ignoreCase = true)
                     .trim()
                     .ifBlank { "Jarvis ambient focus music" }
-                val ytIntent = Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(query)}")
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(ytIntent)
-                "Media search: $query"
+                openAppOrExecuteDeepAction("youtube", "SEARCH", query).getOrThrow()
             }
         }
     }
@@ -390,14 +851,22 @@ class JarvisSystemController(
     }
 
     /**
-     * S13: Open System Settings Panel (Wi-Fi, Bluetooth, Display, Sound)
+     * S13: Open System Settings Panel (Wi-Fi, Bluetooth, Hotspot, Location, Display, Sound, Battery, DND, Airplane)
      */
     fun openSystemPanel(panelType: String): Result<String> = runCatching {
-        val action = when (panelType.lowercase()) {
-            "wifi", "wi-fi" -> Settings.ACTION_WIFI_SETTINGS
-            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
-            "display", "brightness" -> Settings.ACTION_DISPLAY_SETTINGS
-            "sound", "dnd" -> Settings.ACTION_SOUND_SETTINGS
+        val lower = panelType.lowercase()
+        val action = when {
+            lower.contains("wifi") || lower.contains("wi-fi") -> Settings.ACTION_WIFI_SETTINGS
+            lower.contains("bluetooth") -> Settings.ACTION_BLUETOOTH_SETTINGS
+            lower.contains("hotspot") || lower.contains("tether") -> Settings.ACTION_WIRELESS_SETTINGS
+            lower.contains("airplane") || lower.contains("flight") -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
+            lower.contains("location") || lower.contains("gps") -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            lower.contains("display") || lower.contains("brightness") -> Settings.ACTION_DISPLAY_SETTINGS
+            lower.contains("sound") || lower.contains("dnd") || lower.contains("volume") -> Settings.ACTION_SOUND_SETTINGS
+            lower.contains("battery") || lower.contains("power") -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            lower.contains("accessibility") -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            lower.contains("security") || lower.contains("lock") -> Settings.ACTION_SECURITY_SETTINGS
+            lower.contains("app") -> Settings.ACTION_APPLICATION_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
         val intent = Intent(action).apply {
@@ -508,8 +977,8 @@ class JarvisSystemController(
             Skill(
                 command = "/hud-voice",
                 name = "S02 · Sci-Fi HUD & Voice Engine",
-                description = "Rotating Arc-Reactor HUD with online/offline voice synthesis.",
-                instructions = "Activate HUD_VOICE_ENGINE: switch to real-time rotating Arc-Reactor visualizer and speak response aloud.",
+                description = "Rotating 3D Arc-Reactor HUD with online/offline voice synthesis & speaker lock.",
+                instructions = "Activate HUD_VOICE_ENGINE: switch to real-time rotating 3D Arc-Reactor visualizer and speak response aloud.",
                 requiredFiles = "SYSTEM · HUD_VOICE_ENGINE"
             ),
             Skill(
@@ -528,37 +997,37 @@ class JarvisSystemController(
             ),
             Skill(
                 command = "/ui-agent",
-                name = "S05 · App & System Navigation Agent",
-                description = "Opens apps, system settings panels, and navigates supported screens.",
-                instructions = "Execute UI_NODE_AGENT: parse target app or system panel from user command and launch directly.",
+                name = "S05 · Universal App & Social Connector",
+                description = "Opens WhatsApp, Instagram, Facebook, YouTube, Spotify, Settings, or any installed app and performs searches, stories, and DMs.",
+                instructions = "Execute UI_NODE_AGENT: launch any installed app or deep-link (Instagram Search/Story/Reels/DM, WhatsApp Message/Status, Facebook Story/Search, YouTube/Spotify playback, or Settings).",
                 requiredFiles = "SYSTEM · UI_NODE_AGENT"
             ),
             Skill(
                 command = "/call",
                 name = "S06 · Call Handoff & Speaker Control",
-                description = "Confirms recipient and opens phone dialer with speakerphone routing.",
-                instructions = "Execute TELECOM_CALL_MANAGER: confirm target number/contact, enable speakerphone routing, and open ACTION_DIAL.",
+                description = "Opens phone dialer with speakerphone routing by voice.",
+                instructions = "Execute TELECOM_CALL_MANAGER: enable speakerphone routing and open ACTION_DIAL.",
                 requiredFiles = "SYSTEM · TELECOM_CALL_MANAGER"
             ),
             Skill(
                 command = "/message",
-                name = "S07 · WhatsApp & SMS Draft Secretary",
-                description = "Drafts messages in your voice and opens WhatsApp or SMS after confirmation.",
-                instructions = "Execute MESSAGING_AUTOMATOR: draft reply using voice.md, read back recipient and text for confirmation, and open WhatsApp or SMS composer.",
+                name = "S07 · WhatsApp, Instagram & SMS Automator",
+                description = "Drafts and opens messages on WhatsApp, Instagram DM, or SMS by voice.",
+                instructions = "Execute MESSAGING_AUTOMATOR: draft reply using voice.md and open WhatsApp, Instagram DM, or SMS composer.",
                 requiredFiles = "voice.md · MESSAGING_AUTOMATOR"
             ),
             Skill(
                 command = "/safe-delete",
                 name = "S08 · Recoverable Delete & Cleanup",
-                description = "Deletes obsolete items or session logs with explicit confirmation and 1-tap Undo.",
-                instructions = "Execute SAFE_DELETE_MANAGER: require explicit user confirmation before deletion and keep recoverable Undo copy.",
+                description = "Deletes obsolete items or session logs with voice confirmation and 1-tap Undo.",
+                instructions = "Execute SAFE_DELETE_MANAGER: keep recoverable Undo copy.",
                 requiredFiles = "SYSTEM · SAFE_DELETE_MANAGER"
             ),
             Skill(
                 command = "/screen-vision",
-                name = "S09 · Screen Vision Inspector",
-                description = "Analyzes or translates user-selected screen context with Gemini Vision.",
-                instructions = "Execute SCREEN_VISION_INSPECTOR: inspect current context and provide a concise breakdown or translation.",
+                name = "S09 · System Screenshot & Screen Inspector",
+                description = "Captures real system screenshots via AccessibilityService and analyzes context.",
+                instructions = "Execute SCREEN_VISION_INSPECTOR: capture screenshot via GLOBAL_ACTION_TAKE_SCREENSHOT and inspect current context.",
                 requiredFiles = "CLAUDE.md · SCREEN_VISION_INSPECTOR"
             ),
             Skill(
@@ -570,7 +1039,7 @@ class JarvisSystemController(
             ),
             Skill(
                 command = "/media",
-                name = "S11 · Media, YouTube & Music Controller",
+                name = "S11 · Media, YouTube & Spotify Controller",
                 description = "Controls play/pause/next/prev or searches tracks on YouTube & Spotify.",
                 instructions = "Execute MEDIA_PLAYBACK_CONTROLLER: dispatch media transport keys or launch YouTube/Spotify playback for the requested query.",
                 requiredFiles = "SYSTEM · MEDIA_PLAYBACK_CONTROLLER"
@@ -584,9 +1053,9 @@ class JarvisSystemController(
             ),
             Skill(
                 command = "/hardware",
-                name = "S13 · Hardware & System Toggles",
-                description = "Controls Flashlight/Torch, Volume, Wi-Fi, Bluetooth, Display, and Battery telemetry.",
-                instructions = "Execute SYSTEM_HARDWARE_CONTROL: toggle Flashlight via CameraManager, set Volume via AudioManager, or open Wi-Fi/Bluetooth panels.",
+                name = "S13 · Hardware, Battery & System Toggles",
+                description = "Controls Flashlight/Torch, Volume, Ringer, Wi-Fi, Bluetooth, Hotspot, Display, and Battery telemetry.",
+                instructions = "Execute SYSTEM_HARDWARE_CONTROL: toggle Flashlight via CameraManager, set Volume/Ringer via AudioManager, or open Wi-Fi/Bluetooth/Hotspot panels.",
                 requiredFiles = "SYSTEM · SYSTEM_HARDWARE_CONTROL"
             ),
             Skill(

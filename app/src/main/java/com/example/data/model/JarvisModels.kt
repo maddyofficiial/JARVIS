@@ -52,26 +52,64 @@ enum class JarvisEngineMode(
 ) {
     FAST(
         modelName = "gemini-3.1-flash-lite",
-        label = "Flash Lite (Instant)",
+        label = "Gemini 3.1 Flash Lite",
         badge = "FAST",
-        description = "Ultra-low latency responses for quick business checks"
+        description = "Ultra-low latency responses for instant voice & system checks"
     ),
     STANDARD(
         modelName = "gemini-3.8-flash",
         label = "Gemini 3.8 Flash",
-        badge = "CORE",
-        description = "Balanced frontier intelligence for daily Jarvis operations"
+        badge = "CORE 3.8",
+        description = "Primary frontier intelligence for daily Jarvis operations"
     ),
     INTERACTIVE(
         modelName = "gemini-4-argon",
         label = "Gemini 4 Argon",
-        badge = "PRO",
-        description = "Complex interactive workflows, copywriting & systems"
+        badge = "PRO 4",
+        description = "Complex interactive workflows, copywriting & agentic tasks"
     ),
     HIGH_THINKING(
         modelName = "gemini-4-carbon",
-        label = "Gemini 4 Carbon (High Thinking)",
+        label = "Gemini 4 Carbon",
         badge = "DEEP THINK",
         description = "Deep strategic reasoning with ThinkingLevel.HIGH enabled"
-    )
+    ),
+    FLASH_2_5(
+        modelName = "gemini-2.5-flash",
+        label = "Gemini 2.5 Flash",
+        badge = "2.5 FLASH",
+        description = "High-availability multimodal & voice fallback engine"
+    ),
+    PRO_2_5(
+        modelName = "gemini-2.5-pro",
+        label = "Gemini 2.5 Pro",
+        badge = "2.5 PRO",
+        description = "High-availability analytical & code reasoning fallback"
+    ),
+    FLASH_2_0(
+        modelName = "gemini-2.0-flash",
+        label = "Gemini 2.0 Flash",
+        badge = "2.0 FLASH",
+        description = "Resilient tertiary fallback engine for uninterrupted uptime"
+    );
+
+    companion object {
+        /**
+         * Returns an ordered multi-model fallback chain starting with [preferredModelName]
+         * so that if one Gemini model experiences rate-limiting or transient errors,
+         * Jarvis automatically shifts to the next model without interruption.
+         */
+        fun buildFallbackChain(preferredModelName: String): List<String> {
+            val allModels = listOf(
+                preferredModelName,
+                "gemini-3.8-flash",
+                "gemini-4-argon",
+                "gemini-3.1-flash-lite",
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+                "gemini-2.0-flash"
+            )
+            return allModels.distinct()
+        }
+    }
 }

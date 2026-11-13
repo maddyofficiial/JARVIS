@@ -85,6 +85,9 @@ import com.example.data.system.JarvisSystemController
 import com.example.data.system.PendingActionConfirmation
 import com.example.data.voice.JarvisAudioRecorderAndTts
 import com.example.ui.auth.AuthScreen
+import com.example.ui.components.BatteryMonitor
+import com.example.ui.components.Jarvis3DFuturisticLogo
+import com.example.ui.components.JarvisAnimationManager
 import com.example.ui.screens.EngineScreen
 import com.example.ui.screens.LiveVoiceScreen
 import com.example.ui.screens.SkillsScreen
@@ -96,6 +99,8 @@ import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.JarvisViewModel
 import com.example.util.configureAppCheck
 import com.google.firebase.firestore.FirebaseFirestore
+import android.view.WindowManager
+import androidx.compose.ui.platform.LocalView
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -109,6 +114,19 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             window.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
         }
+
+        // Enable waking and displaying HUD over lockscreen when "Jarvis" wake word triggers
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         enableEdgeToEdge()
         setContent {
@@ -175,7 +193,8 @@ fun JarvisAuthenticatedShell(
                     aiService = JarvisAiService(app),
                     currentUserId = currentUserId,
                     systemController = JarvisSystemController(app),
-                    voiceEngine = JarvisAudioRecorderAndTts(app)
+                    voiceEngine = JarvisAudioRecorderAndTts(app),
+                    appContext = app
                 )
             }
         }
@@ -222,41 +241,31 @@ fun JarvisAuthenticatedShell(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Memory,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                        Jarvis3DFuturisticLogo(modifier = Modifier.size(38.dp))
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Text(
                                     text = "J.A.R.V.I.S.",
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
                                 val isOnline = uiState.hardwareTelemetry.isOnline
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
                                     color = if (isOnline) JarvisEmerald.copy(alpha = 0.2f) else JarvisAmber.copy(alpha = 0.2f)
                                 ) {
                                     Text(
-                                        text = "${if (isOnline) "ONLINE" else "OFFLINE"} · ${uiState.hardwareTelemetry.batteryPercent}%",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        text = if (isOnline) "ONLINE" else "OFFLINE",
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = if (isOnline) JarvisEmerald else JarvisAmber,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
+                                BatteryMonitor(compact = true)
                             }
                             if (userEmail.isNotBlank()) {
                                 Text(
@@ -448,7 +457,10 @@ fun JarvisAuthenticatedShell(
                                 )
                             },
                             onOpenLiveVoiceTab = { selectedTabIndex = JarvisTab.VOICE.ordinal },
-                            onSelectVisualEffectsMode = viewModel::setVisualEffectsMode
+                            onSelectVisualEffectsMode = viewModel::setVisualEffectsMode,
+                            onToggleAlwaysOnWake = viewModel::toggleAlwaysOnWakeService,
+                            onEnrollOwnerVoice = viewModel::startOwnerVoiceEnrollment,
+                            onToggleOwnerVoiceLock = viewModel::toggleOwnerVoiceLock
                         )
                     }
                     JarvisTab.VAULT -> {
@@ -532,11 +544,16 @@ private fun ActionConfirmationDialog(
     onConfirm: (String, String) -> Unit,
     onCancel: () -> Unit
 ) {
+    val hostView = LocalView.current
+    val animationManager = remember { JarvisAnimationManager() }
     var target by remember(confirmation.id) { mutableStateOf(confirmation.targetSummary) }
     var payload by remember(confirmation.id) { mutableStateOf(confirmation.payloadText) }
 
     AlertDialog(
-        onDismissRequest = onCancel,
+        onDismissRequest = {
+            animationManager.triggerRejectOrStopHaptic(hostView)
+            onCancel()
+        },
         title = {
             Text(
                 text = confirmation.title,
@@ -546,7 +563,7 @@ private fun ActionConfirmationDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = confirmation.riskLevel.label,
+                    text = "${confirmation.riskLevel.label} · Say 'Confirm' or 'Cancel'",
                     style = MaterialTheme.typography.labelMedium,
                     color = JarvisAmber,
                     fontWeight = FontWeight.Bold
@@ -580,7 +597,10 @@ private fun ActionConfirmationDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(target, payload) },
+                onClick = {
+                    animationManager.triggerActionConfirmationHaptic(hostView)
+                    onConfirm(target, payload)
+                },
                 modifier = Modifier.testTag("confirm_action_button")
             ) {
                 Text("Confirm")
@@ -588,7 +608,10 @@ private fun ActionConfirmationDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = onCancel,
+                onClick = {
+                    animationManager.triggerRejectOrStopHaptic(hostView)
+                    onCancel()
+                },
                 modifier = Modifier.testTag("cancel_action_button")
             ) {
                 Text("Cancel")

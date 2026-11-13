@@ -48,7 +48,10 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.data.auth.UserAuthManager
-import com.example.ui.screens.ArcReactorHudCanvas
+import com.example.ui.components.Jarvis3DFuturisticLogo
+import com.example.ui.components.JarvisCoreState
+import com.example.ui.theme.JarvisCyan
+import com.example.ui.theme.JarvisEmerald
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -212,15 +215,29 @@ fun AuthScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                ArcReactorHudCanvas(
-                    isConnected = false,
-                    isConnecting = false,
-                    isSpeaking = false,
-                    isAlert = false,
-                    modifier = Modifier.size(136.dp)
+                Jarvis3DFuturisticLogo(
+                    modifier = Modifier.size(208.dp),
+                    coreState = JarvisCoreState.STANDBY,
+                    audioLevel = 0.22f
                 )
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(22.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = JarvisCyan.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, JarvisCyan.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = "3D HOLOGRAPHIC VOICE OS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisCyan,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
                     text = "J.A.R.V.I.S.",
@@ -230,7 +247,16 @@ fun AuthScreen(
                     fontWeight = FontWeight.Bold
                 )
 
-                Spacer(modifier = Modifier.height(32.dp))
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = "Voice Wake · Speaker Lock · Multi-Model AI",
+                    style = MaterialTheme.typography.labelMedium,
+                    textAlign = TextAlign.Center,
+                    color = JarvisEmerald
+                )
+
+                Spacer(modifier = Modifier.height(28.dp))
 
                 if (!errorMessage.isNullOrBlank()) {
                     Card(

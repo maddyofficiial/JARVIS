@@ -32,7 +32,8 @@ private const val TAG = "JarvisVoiceEngine"
 
 /**
  * Captures user voice input using the Android [AudioRecord] API (16kHz 16-bit Mono PCM encoded to WAV)
- * and synthesizes spoken responses for note summaries and skill outputs using the Android [TextToSpeech] engine.
+ * with built-in Voice Activity Detection (Auto-VAD auto-stop on silence after speech)
+ * and synthesizes spoken responses using the Android [TextToSpeech] engine.
  */
 class JarvisAudioRecorderAndTts(
     private val context: Context
@@ -41,6 +42,9 @@ class JarvisAudioRecorderAndTts(
         private const val SAMPLE_RATE = 16000
         private const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
         private const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
+        private const val SPEECH_RMS_THRESHOLD = 0.022f
+        private const val AUTO_STOP_SILENCE_MS = 1400L
+        private const val MAX_RECORD_DURATION_MS = 14_000L
     }
 
     private var audioRecord: AudioRecord? = null
@@ -60,6 +64,8 @@ class JarvisAudioRecorderAndTts(
     private var isTtsReady = false
     private var pendingSpeechText: String? = null
     private var speechStateCallback: ((Boolean) -> Unit)? = null
+
+    val voiceBiometricManager = JarvisVoiceBiometricManager(context)
 
     init {
         initTextToSpeech()
@@ -118,9 +124,15 @@ class JarvisAudioRecorderAndTts(
 
     /**
      * Starts capturing raw microphone audio using the Android [AudioRecord] API.
+     * Supports automatic end-of-speech silence detection ([onAutoSilenceDetected]) so the user
+     * can speak naturally without having to tap Stop manually.
      */
     @SuppressLint("MissingPermission")
-    fun startRecording(scope: CoroutineScope): Result<Unit> {
+    fun startRecording(
+        scope: CoroutineScope,
+        enableAutoSilenceStop: Boolean = true,
+        onAutoSilenceDetected: (() -> Unit)? = null
+    ): Result<Unit> {
         if (_isRecording.value) return Result.success(Unit)
         if (!hasRecordPermission()) {
             return Result.failure(SecurityException("Microphone permission is required to record voice input."))
@@ -160,6 +172,10 @@ class JarvisAudioRecorderAndTts(
             recordingJob = scope.launch(Dispatchers.IO) {
                 val readBuffer = ShortArray(1024)
                 val byteChunk = ByteBuffer.allocate(readBuffer.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                val startTimeMs = System.currentTimeMillis()
+                var hasDetectedSpeech = false
+                var lastSpeechTimestampMs = startTimeMs
+
                 try {
                     while (isActive && _isRecording.value) {
                         val shortsRead = recorder.read(readBuffer, 0, readBuffer.size)
@@ -174,8 +190,29 @@ class JarvisAudioRecorderAndTts(
                             synchronized(pcmOutputBuffer) {
                                 pcmOutputBuffer.write(byteChunk.array(), 0, shortsRead * 2)
                             }
-                            val rms = sqrt(sumSquares / shortsRead) / 32768.0
-                            _audioLevel.value = (rms.toFloat() * 4.5f).coerceIn(0.05f, 1f)
+                            val rms = (sqrt(sumSquares / shortsRead) / 32768.0).toFloat()
+                            _audioLevel.value = (rms * 4.5f).coerceIn(0.05f, 1f)
+
+                            val now = System.currentTimeMillis()
+                            if (rms >= SPEECH_RMS_THRESHOLD) {
+                                hasDetectedSpeech = true
+                                lastSpeechTimestampMs = now
+                            }
+
+                            if (enableAutoSilenceStop && onAutoSilenceDetected != null) {
+                                val silenceElapsed = now - lastSpeechTimestampMs
+                                val totalElapsed = now - startTimeMs
+                                if ((hasDetectedSpeech && silenceElapsed >= AUTO_STOP_SILENCE_MS && totalElapsed >= 1100L) ||
+                                    totalElapsed >= MAX_RECORD_DURATION_MS
+                                ) {
+                                    withContext(Dispatchers.Main) {
+                                        if (_isRecording.value) {
+                                            onAutoSilenceDetected.invoke()
+                                        }
+                                    }
+                                    break
+                                }
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -189,7 +226,7 @@ class JarvisAudioRecorderAndTts(
 
     /**
      * Stops the active [AudioRecord] session and returns a 16kHz 16-bit Mono WAV byte array
-     * ready to send to `GeminiService`.
+     * ready to send to `GeminiService` and `JarvisVoiceBiometricManager`.
      */
     suspend fun stopRecordingAndBuildWav(): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
@@ -217,7 +254,7 @@ class JarvisAudioRecorderAndTts(
             }
 
             if (rawPcm.size < 640) {
-                throw IllegalStateException("Voice recording was too short. Hold or speak clearly and tap Stop.")
+                throw IllegalStateException("Voice recording was too short. Speak clearly into the microphone.")
             }
 
             encodePcm16MonoToWav(rawPcm, SAMPLE_RATE)

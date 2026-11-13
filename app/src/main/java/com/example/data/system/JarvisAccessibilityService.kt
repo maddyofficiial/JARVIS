@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.Path
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
 import android.util.Log
@@ -23,8 +24,10 @@ enum class ScrollDirection {
 
 /**
  * Opt-in Android [AccessibilityService] for J.A.R.V.I.S. that executes safe UI interactions
- * (`performScroll`, `goBack`, and `goHome`) while strictly enforcing privacy and security guards
- * to ignore secure windows, password/PIN/OTP fields, permission dialogs, and banking/payment apps.
+ * (`performScroll`, `goBack`, `goHome`, `takeScreenshot`, `openNotifications`, `openQuickSettings`,
+ * `openRecents`, `lockScreen`, and `performInAppSearchOrClick`) while strictly enforcing privacy
+ * and security guards to ignore secure windows, password/PIN/OTP fields, permission dialogs,
+ * and banking/payment apps.
  */
 class JarvisAccessibilityService : AccessibilityService() {
 
@@ -42,7 +45,6 @@ class JarvisAccessibilityService : AccessibilityService() {
             "com.phonepe.app",                        // PhonePe
             "in.org.npci.upiapp",                     // BHIM UPI
             "in.amazon.mShop.android.shopping",       // Amazon Pay / Shopping
-            "com.WhatsApp.w4b",
             "com.paypal.android.p2pmobile",           // PayPal
             "com.sbi.lotusintouch",                   // YONO SBI
             "com.snapwork.hdfc",                      // HDFC Bank
@@ -260,6 +262,148 @@ class JarvisAccessibilityService : AccessibilityService() {
         } else {
             Result.failure(IllegalStateException("Global Home action failed"))
         }
+    }
+
+    /**
+     * Takes a system screenshot via [GLOBAL_ACTION_TAKE_SCREENSHOT] (API 28+) after passing the privacy guard.
+     */
+    fun takeScreenshot(): Result<String> {
+        val root = rootInActiveWindow
+        if (root != null) {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (pkg.isNotEmpty() && isPackageBlockedForPrivacy(pkg)) {
+                return Result.failure(SecurityException("Blocked for privacy: Cannot screenshot banking or security screen."))
+            }
+            if (containsSensitiveOrPasswordNode(root, depth = 0)) {
+                return Result.failure(SecurityException("Blocked for privacy: Cannot screenshot screen with password/PIN field."))
+            }
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val ok = performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            if (ok) {
+                Result.success("System screenshot captured")
+            } else {
+                Result.failure(IllegalStateException("Screenshot action was rejected by system"))
+            }
+        } else {
+            Result.failure(IllegalStateException("System screenshot requires Android 9 (API 28) or higher"))
+        }
+    }
+
+    fun openNotificationsShade(): Result<String> {
+        val ok = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+        return if (ok) Result.success("Opened Notifications") else Result.failure(IllegalStateException("Failed to open Notifications"))
+    }
+
+    fun openQuickSettingsShade(): Result<String> {
+        val ok = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+        return if (ok) Result.success("Opened Quick Settings") else Result.failure(IllegalStateException("Failed to open Quick Settings"))
+    }
+
+    fun openRecentApps(): Result<String> {
+        val ok = performGlobalAction(GLOBAL_ACTION_RECENTS)
+        return if (ok) Result.success("Opened Recent Apps") else Result.failure(IllegalStateException("Failed to open Recent Apps"))
+    }
+
+    fun lockDeviceScreen(): Result<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val ok = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            if (ok) Result.success("Screen locked") else Result.failure(IllegalStateException("Failed to lock screen"))
+        } else {
+            Result.failure(IllegalStateException("Lock screen requires Android 9+"))
+        }
+    }
+
+    /**
+     * Safely types a search query or clicks a non-sensitive button (e.g., Search tab in Instagram/YouTube)
+     * in the active non-blocked app. Never runs on banking apps or password/PIN/OTP fields.
+     */
+    fun performInAppSearchOrClick(queryOrButtonText: String, isTextInput: Boolean = true): Result<String> {
+        val rootNode = checkPrivacyAndSecurityGuard().getOrElse { err ->
+            return Result.failure(err)
+        }
+
+        if (isTextInput) {
+            // First try finding an editable field on screen
+            val editableNode = findFirstEditableNonSensitiveNode(rootNode, depth = 0)
+            if (editableNode != null) {
+                editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                editableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val args = Bundle().apply {
+                    putCharSequence(
+                        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        queryOrButtonText
+                    )
+                }
+                val setOk = editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                if (setOk) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        editableNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                    }
+                    return Result.success("Entered '$queryOrButtonText' in active field")
+                }
+            }
+
+            // If no editable field is open yet, tap the "Search" button/tab first
+            val searchTabNode = findNodeByTextOrDescription(rootNode, listOf("search", "explore", "find"), depth = 0)
+            if (searchTabNode != null) {
+                clickNodeOrParent(searchTabNode)
+                return Result.success("Tapped Search in app for '$queryOrButtonText'")
+            }
+        } else {
+            val targetNode = findNodeByTextOrDescription(
+                rootNode,
+                listOf(queryOrButtonText.lowercase()),
+                depth = 0
+            )
+            if (targetNode != null && clickNodeOrParent(targetNode)) {
+                return Result.success("Tapped '$queryOrButtonText'")
+            }
+        }
+
+        return Result.failure(IllegalStateException("Target UI element '$queryOrButtonText' not found on current screen"))
+    }
+
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo?): Boolean {
+        var current = node
+        var hops = 0
+        while (current != null && hops < 5) {
+            if (current.isClickable && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            current = current.parent
+            hops++
+        }
+        return false
+    }
+
+    private fun findFirstEditableNonSensitiveNode(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
+        if (node == null || depth > 14) return null
+        if (node.isEditable && !node.isPassword) return node
+        for (i in 0 until node.childCount) {
+            val found = findFirstEditableNonSensitiveNode(node.getChild(i), depth + 1)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun findNodeByTextOrDescription(
+        node: AccessibilityNodeInfo?,
+        keywords: List<String>,
+        depth: Int
+    ): AccessibilityNodeInfo? {
+        if (node == null || depth > 14) return null
+        val text = node.text?.toString()?.lowercase().orEmpty()
+        val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+        val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+        if (keywords.any { kw -> text.contains(kw) || desc.contains(kw) || viewId.contains(kw) }) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val found = findNodeByTextOrDescription(node.getChild(i), keywords, depth + 1)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun containsSensitiveOrPasswordNode(node: AccessibilityNodeInfo?, depth: Int): Boolean {

@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,6 +13,7 @@ import com.example.data.model.Skill
 import com.example.data.model.VaultNote
 import com.example.data.repository.JarvisVaultRepository
 import com.example.data.system.ActionRiskLevel
+import com.example.data.system.JarvisAccessibilityService
 import com.example.data.system.JarvisSystemController
 import com.example.data.system.PendingActionConfirmation
 import com.example.data.system.PrivacyMode
@@ -19,6 +21,8 @@ import com.example.data.system.ScrollDirection
 import com.example.data.system.SystemHardwareTelemetry
 import com.example.data.system.WallpaperTarget
 import com.example.data.voice.JarvisAudioRecorderAndTts
+import com.example.data.voice.JarvisWakeEventBus
+import com.example.data.voice.JarvisWakeForegroundService
 import com.example.data.voice.KeywordTriggerAction
 import com.example.data.voice.KeywordTriggerRouter
 import com.example.ui.components.VisualEffectsMode
@@ -61,6 +65,7 @@ enum class VaultSortOrder(val label: String) {
 
 data class JarvisUiState(
     val engineMode: JarvisEngineMode = JarvisEngineMode.STANDARD,
+    val activeModelUsedLabel: String = "gemini-3.8-flash",
     val enableSearchGrounding: Boolean = false,
     val enableMapsGrounding: Boolean = false,
     val isGenerating: Boolean = false,
@@ -79,6 +84,13 @@ data class JarvisUiState(
     val statusBanner: String? = null,
     val errorBanner: String? = null,
     val canUndoDelete: Boolean = false,
+    // Always-On Wake Word ("Jarvis") & Owner Speaker Biometric Verification state
+    val isAlwaysOnWakeEnabled: Boolean = false,
+    val isWakeSleeping: Boolean = false,
+    val isOwnerVoiceEnrolled: Boolean = false,
+    val isOwnerVoiceOnlyLocked: Boolean = false,
+    val isEnrollingOwnerVoice: Boolean = false,
+    val lastSpeakerMatchPercent: Int? = null,
     // Vault Dashboard search, sort & GeminiService state
     val vaultSearchQuery: String = "",
     val vaultSortOrder: VaultSortOrder = VaultSortOrder.MOST_RECENT,
@@ -110,7 +122,8 @@ class JarvisViewModel(
     private val currentUserId: String,
     private val geminiService: GeminiService = GeminiService(),
     private val systemController: JarvisSystemController? = null,
-    private val voiceEngine: JarvisAudioRecorderAndTts? = null
+    private val voiceEngine: JarvisAudioRecorderAndTts? = null,
+    private val appContext: Context? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(JarvisUiState())
@@ -190,6 +203,7 @@ class JarvisViewModel(
 
     init {
         refreshHardwareTelemetry()
+        syncVoiceBiometricState()
         viewModelScope.launch {
             repository.ensureStarterFoundationSeeded()
                 .onFailure { e ->
@@ -208,6 +222,100 @@ class JarvisViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            JarvisWakeEventBus.isServiceRunning.collect { running ->
+                _uiState.update { it.copy(isAlwaysOnWakeEnabled = running) }
+            }
+        }
+        viewModelScope.launch {
+            JarvisWakeEventBus.isMutedByStop.collect { muted ->
+                _uiState.update { it.copy(isWakeSleeping = muted) }
+            }
+        }
+        viewModelScope.launch {
+            JarvisWakeEventBus.wakeEvents.collect { event ->
+                if (event.isStopCommand) {
+                    stopAllActiveWork()
+                    _uiState.update {
+                        it.copy(
+                            isWakeSleeping = true,
+                            statusBanner = "Jarvis Muted ('Jarvis Stop') · Say 'Hey Jarvis' to wake"
+                        )
+                    }
+                } else if (event.isUnlockCommand || event.strippedCommand.equals("wake", ignoreCase = true)) {
+                    val res = systemController?.wakeScreenAndRequestStandardUnlock()?.getOrNull()
+                        ?: "J.A.R.V.I.S. awake and listening."
+                    _uiState.update {
+                        it.copy(
+                            isWakeSleeping = false,
+                            statusBanner = res
+                        )
+                    }
+                    speakMessageWithTts("Online and ready.")
+                } else {
+                    _uiState.update { it.copy(isWakeSleeping = false) }
+                    sendPromptOrSkill(event.strippedCommand)
+                }
+            }
+        }
+    }
+
+    private fun syncVoiceBiometricState() {
+        val bio = voiceEngine?.voiceBiometricManager ?: return
+        _uiState.update {
+            it.copy(
+                isOwnerVoiceEnrolled = bio.isOwnerVoiceEnrolled(),
+                isOwnerVoiceOnlyLocked = bio.isOwnerVoiceOnlyLocked()
+            )
+        }
+    }
+
+    fun toggleAlwaysOnWakeService(enable: Boolean = !_uiState.value.isAlwaysOnWakeEnabled) {
+        val ctx = appContext ?: return
+        if (enable) {
+            JarvisWakeForegroundService.startService(ctx)
+            JarvisWakeEventBus.setMutedByStop(false)
+            _uiState.update {
+                it.copy(
+                    isAlwaysOnWakeEnabled = true,
+                    isWakeSleeping = false,
+                    statusBanner = "Always-On 'Jarvis' Wake active (Lockscreen & Background)"
+                )
+            }
+            speakMessageWithTts("Always on wake word Jarvis activated.")
+        } else {
+            JarvisWakeForegroundService.stopService(ctx)
+            _uiState.update {
+                it.copy(
+                    isAlwaysOnWakeEnabled = false,
+                    statusBanner = "Always-On Wake disabled"
+                )
+            }
+        }
+    }
+
+    fun startOwnerVoiceEnrollment() {
+        val engine = voiceEngine ?: return
+        _uiState.update {
+            it.copy(
+                isEnrollingOwnerVoice = true,
+                statusBanner = "Speak for 2 seconds: 'Hey Jarvis, activate my system'"
+            )
+        }
+        toggleAudioRecordVoiceCapture()
+    }
+
+    fun toggleOwnerVoiceLock(enable: Boolean = !_uiState.value.isOwnerVoiceOnlyLocked) {
+        val bio = voiceEngine?.voiceBiometricManager ?: return
+        if (!bio.isOwnerVoiceEnrolled()) {
+            startOwnerVoiceEnrollment()
+            return
+        }
+        bio.setOwnerVoiceOnlyLocked(enable)
+        syncVoiceBiometricState()
+        val msg = if (enable) "Speaker Lock ON: Responding only to your voice" else "Speaker Lock OFF"
+        _uiState.update { it.copy(statusBanner = msg) }
+        speakMessageWithTts(msg)
     }
 
     fun refreshHardwareTelemetry() {
@@ -243,25 +351,34 @@ class JarvisViewModel(
         aiService.stopAudioPlayback()
         systemController?.stopAllSystemJobs()
         disconnectLiveSession()
+        JarvisWakeEventBus.setMutedByStop(true)
         refreshHardwareTelemetry()
         _uiState.update {
             it.copy(
                 isGenerating = false,
                 isRecordingAudio = false,
                 isProcessingVoiceCommand = false,
+                isEnrollingOwnerVoice = false,
                 recordingAudioLevel = 0f,
                 isSpeakingTts = false,
                 speakingNoteId = null,
                 ttsStatusMessage = null,
                 activeSkillBanner = null,
                 pendingConfirmation = null,
-                statusBanner = "Stopped all active tasks"
+                isWakeSleeping = true,
+                statusBanner = "Jarvis Muted — Say 'Jarvis' to wake"
             )
         }
     }
 
     fun setEngineMode(mode: JarvisEngineMode) {
-        _uiState.update { it.copy(engineMode = mode, errorBanner = null) }
+        _uiState.update {
+            it.copy(
+                engineMode = mode,
+                activeModelUsedLabel = mode.modelName,
+                errorBanner = null
+            )
+        }
     }
 
     fun toggleSearchGrounding() {
@@ -298,8 +415,9 @@ class JarvisViewModel(
     }
 
     /**
-     * Evaluates deterministic keyword triggers (e.g. "Create new note", "Search vault <query>", "Stop / Ruko / Cancel")
-     * from voice or text input and executes the corresponding Vault or system action immediately.
+     * Evaluates deterministic keyword triggers (apps, social deep-links, screenshots, unlock,
+     * voice confirmations, speaker enrollment, notes, Vault search, and Stop/Ruko interrupts)
+     * from voice or text input and executes the action immediately.
      */
     fun executeKeywordTrigger(
         rawPhrase: String,
@@ -310,6 +428,123 @@ class JarvisViewModel(
         when (matched) {
             is KeywordTriggerAction.StopAll -> {
                 stopAllActiveWork()
+            }
+
+            is KeywordTriggerAction.ConfirmPendingAction -> {
+                val pending = _uiState.value.pendingConfirmation
+                if (pending != null) {
+                    confirmPendingAction(pending.targetSummary, pending.payloadText)
+                    speakMessageWithTts("Confirmed.")
+                } else {
+                    _uiState.update { it.copy(statusBanner = "No pending action to confirm") }
+                }
+            }
+
+            is KeywordTriggerAction.CancelPendingAction -> {
+                cancelPendingAction()
+                speakMessageWithTts("Cancelled.")
+            }
+
+            is KeywordTriggerAction.TakeScreenshot -> {
+                val res = systemController?.takeSystemScreenshot()
+                val msg = res?.getOrElse { it.message ?: "Screenshot unavailable" } ?: "Taking screenshot"
+                _uiState.update {
+                    it.copy(
+                        lastKeywordTriggerLabel = "Keyword: Screenshot",
+                        statusBanner = msg,
+                        canUndoDelete = false
+                    )
+                }
+                speakMessageWithTts(msg)
+            }
+
+            is KeywordTriggerAction.WakeAndUnlockPhone -> {
+                val res = systemController?.wakeScreenAndRequestStandardUnlock()?.getOrNull()
+                    ?: "Screen awake and unlock requested."
+                JarvisWakeEventBus.setMutedByStop(false)
+                _uiState.update {
+                    it.copy(
+                        isWakeSleeping = false,
+                        lastKeywordTriggerLabel = "Keyword: Wake & Unlock",
+                        statusBanner = res,
+                        canUndoDelete = false
+                    )
+                }
+                speakMessageWithTts(res)
+            }
+
+            is KeywordTriggerAction.EnrollOwnerVoice -> {
+                startOwnerVoiceEnrollment()
+            }
+
+            is KeywordTriggerAction.ToggleOwnerVoiceLock -> {
+                toggleOwnerVoiceLock(matched.enable)
+            }
+
+            is KeywordTriggerAction.ToggleAlwaysOnWake -> {
+                toggleAlwaysOnWakeService(matched.enable)
+            }
+
+            is KeywordTriggerAction.OpenAppOrDeepAction -> {
+                val res = systemController?.openAppOrExecuteDeepAction(
+                    appNameOrRawCommand = matched.appName,
+                    subAction = matched.subAction,
+                    queryOrTarget = matched.queryOrTarget,
+                    messageText = matched.messageText,
+                    scope = viewModelScope
+                )
+                val msg = res?.getOrElse { it.message ?: "Could not open ${matched.appName}" }
+                    ?: "Opening ${matched.appName}"
+                _uiState.update {
+                    it.copy(
+                        lastKeywordTriggerLabel = "Action: $msg",
+                        statusBanner = msg,
+                        canUndoDelete = false
+                    )
+                }
+                speakMessageWithTts(msg)
+            }
+
+            is KeywordTriggerAction.SystemNavigation -> {
+                val controller = systemController
+                val access = JarvisAccessibilityService.activeInstance
+                val msg = when (matched.navAction) {
+                    "BACK" -> controller?.performAccessibilityBack()?.getOrElse { it.message } ?: "Enable Accessibility for Back"
+                    "HOME" -> controller?.performAccessibilityHome()?.getOrElse { it.message } ?: "Enable Accessibility for Home"
+                    "NOTIFICATIONS" -> access?.openNotificationsShade()?.getOrElse { it.message } ?: "Enable Accessibility for Notifications"
+                    "QUICK_SETTINGS" -> access?.openQuickSettingsShade()?.getOrElse { it.message } ?: "Enable Accessibility for Quick Settings"
+                    "RECENTS" -> access?.openRecentApps()?.getOrElse { it.message } ?: "Enable Accessibility for Recent Apps"
+                    "LOCK_SCREEN" -> access?.lockDeviceScreen()?.getOrElse { it.message } ?: "Enable Accessibility to lock screen"
+                    "CRUISE_SCROLL" -> {
+                        val active = controller?.toggleCruiseScroll(viewModelScope, ScrollDirection.DOWN) == true
+                        refreshHardwareTelemetry()
+                        if (active) "Auto-scroll active" else "Auto-scroll stopped"
+                    }
+                    "SCROLL_UP" -> controller?.performAccessibilityScroll(ScrollDirection.UP)?.getOrElse { it.message } ?: "Scroll up"
+                    "SCROLL_LEFT" -> controller?.performAccessibilityScroll(ScrollDirection.LEFT)?.getOrElse { it.message } ?: "Scroll left"
+                    "SCROLL_RIGHT" -> controller?.performAccessibilityScroll(ScrollDirection.RIGHT)?.getOrElse { it.message } ?: "Scroll right"
+                    else -> controller?.performAccessibilityScroll(ScrollDirection.DOWN)?.getOrElse { it.message } ?: "Scroll down"
+                }
+                _uiState.update {
+                    it.copy(
+                        lastKeywordTriggerLabel = "Nav: $msg",
+                        statusBanner = msg,
+                        canUndoDelete = false
+                    )
+                }
+                speakMessageWithTts(msg)
+            }
+
+            is KeywordTriggerAction.SetVolumeOrRinger -> {
+                if (matched.volumePercent != null) {
+                    setSystemVolume(matched.volumePercent)
+                    speakMessageWithTts("Volume set to ${matched.volumePercent} percent.")
+                } else if (matched.ringerMode != null) {
+                    val res = systemController?.setRingerModeByVoice(matched.ringerMode)?.getOrNull()
+                        ?: "Updated ringer mode."
+                    _uiState.update { it.copy(statusBanner = res) }
+                    speakMessageWithTts(res)
+                }
             }
 
             is KeywordTriggerAction.CreateNewNote -> {
@@ -579,12 +814,18 @@ class JarvisViewModel(
 
     private suspend fun executeLocalSystemSkillIfMatched(rawInput: String): String? {
         val lower = rawInput.lowercase().trim()
-        if (lower == "stop" || lower == "/stop" || lower == "jarvis stop" || lower == "ruko") {
+        if (lower == "stop" || lower == "/stop" || lower == "jarvis stop" || lower == "ruko" || lower == "jarvis chup") {
             stopAllActiveWork()
             return "All active tasks stopped."
         }
         val controller = systemController ?: return null
         return when {
+            lower.startsWith("/screen-vision") || lower.contains("screenshot") || lower.contains("ss le") -> {
+                controller.takeSystemScreenshot().getOrElse { it.message ?: "Screenshot unavailable" }
+            }
+            lower.startsWith("/wake-unlock") || lower.contains("unlock phone") || lower.contains("phone unlock") -> {
+                controller.wakeScreenAndRequestStandardUnlock().getOrElse { it.message ?: "Wake/Unlock requested" }
+            }
             lower.startsWith("/wallpaper") || (lower.contains("wallpaper") && (lower.contains("set") || lower.contains("laga") || lower.contains("change") || lower.contains("bana"))) -> {
                 val prompt = rawInput.removePrefix("/wallpaper").trim().ifBlank { "Arc Reactor Cyan Cyber HUD" }
                 val target = controller.wallpaperStudio.detectTargetFromCommand(rawInput)
@@ -679,11 +920,19 @@ class JarvisViewModel(
                 }
             }
             lower.startsWith("/ui-agent") || lower == "go back" || lower == "go home" -> {
+                val arg = rawInput.removePrefix("/ui-agent").trim()
                 when {
                     lower.contains("back") -> controller.performAccessibilityBack().getOrElse { it.message }
                     lower.contains("home") -> controller.performAccessibilityHome().getOrElse { it.message }
                     lower.contains("accessibility") -> controller.openAccessibilitySettings().getOrNull()
-                    else -> controller.openSystemPanel(rawInput.removePrefix("/ui-agent").trim()).getOrNull()
+                    arg.isNotBlank() -> controller.openAppOrExecuteDeepAction(
+                        appNameOrRawCommand = arg,
+                        subAction = "OPEN",
+                        queryOrTarget = "",
+                        messageText = "",
+                        scope = viewModelScope
+                    ).getOrNull()
+                    else -> controller.openSystemPanel(arg).getOrNull()
                 }
             }
             lower.startsWith("/iot-bridge") -> {
@@ -697,7 +946,7 @@ class JarvisViewModel(
         val trimmed = rawInput.trim()
         if (trimmed.isBlank() || _uiState.value.isGenerating) return
 
-        // Check deterministic keyword triggers first ("Create new note", "Search vault ...", "Stop / Ruko / Cancel")
+        // Check deterministic keyword triggers first ("Create new note", "Search vault ...", "Open Instagram/WhatsApp", "Screenshot", "Stop / Ruko / Cancel")
         if (!trimmed.startsWith("/") && executeKeywordTrigger(trimmed, onNavigateToVault = onNavigateToVault)) {
             return
         }
@@ -715,7 +964,7 @@ class JarvisViewModel(
         }
 
         val stateSnapshot = _uiState.value
-        val effectiveModelLabel = stateSnapshot.engineMode.badge
+        var effectiveModelLabel = stateSnapshot.engineMode.badge
 
         activeGenerationJob = viewModelScope.launch {
             _uiState.update {
@@ -759,7 +1008,8 @@ class JarvisViewModel(
                         streamingText = "",
                         streamingThoughts = "",
                         streamingGrounding = emptyList(),
-                        activeSkillBanner = null
+                        activeSkillBanner = null,
+                        activeModelUsedLabel = "OFFLINE"
                     )
                 }
                 return@launch
@@ -801,11 +1051,15 @@ class JarvisViewModel(
                     finalText = update.accumulatedText
                     finalThoughts = update.thoughtSummary
                     finalGrounding = update.groundingLinks
+                    if (update.modelUsed.isNotBlank()) {
+                        effectiveModelLabel = update.modelUsed
+                    }
                     _uiState.update {
                         it.copy(
                             streamingText = update.accumulatedText,
                             streamingThoughts = update.thoughtSummary,
-                            streamingGrounding = update.groundingLinks
+                            streamingGrounding = update.groundingLinks,
+                            activeModelUsedLabel = effectiveModelLabel
                         )
                     }
                 }
@@ -835,7 +1089,8 @@ class JarvisViewModel(
                         streamingText = "",
                         streamingThoughts = "",
                         streamingGrounding = emptyList(),
-                        activeSkillBanner = null
+                        activeSkillBanner = null,
+                        activeModelUsedLabel = effectiveModelLabel
                     )
                 }
             } catch (e: TimeoutCancellationException) {
@@ -861,7 +1116,8 @@ class JarvisViewModel(
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
-                        activeSkillBanner = null
+                        activeSkillBanner = null,
+                        activeModelUsedLabel = "LOCAL"
                     )
                 }
             }
@@ -893,7 +1149,7 @@ class JarvisViewModel(
         return if (matchedNote != null) {
             "[Offline Vault Recall · ${matchedNote.fileName}]\n${matchedNote.content.take(500)}"
         } else {
-            "[Offline Mode] Command logged. Connect to network for cloud reasoning or use deterministic commands (/hardware, /wallpaper, /protocol, /call, /message, /schedule)."
+            "[Offline Mode] Command logged. Say 'Open WhatsApp', 'Open Instagram', 'Take screenshot', 'Flashlight on', or 'Create new note'."
         }
     }
 
@@ -1222,10 +1478,9 @@ class JarvisViewModel(
     }
 
     /**
-     * Toggles microphone capture using the Android [android.media.AudioRecord] API.
-     * On first tap: starts capturing 16kHz 16-bit PCM audio.
-     * On second tap: stops capture, encodes a WAV payload, sends it to [GeminiService.processVoiceAudioCommand],
-     * automatically saves a Vault note or triggers a Skill action hands-free, and speaks the response via Android TextToSpeech.
+     * Toggles microphone capture using the Android [android.media.AudioRecord] API with automatic Voice Activity Detection (Auto-VAD).
+     * Automatically processes the spoken command when silence is detected after speech, verifies owner voice biometrics if locked,
+     * filters out side conversations, and executes phone/app/Vault/Skill actions hands-free.
      */
     fun toggleAudioRecordVoiceCapture(
         onNavigateToVault: (() -> Unit)? = null,
@@ -1253,11 +1508,58 @@ class JarvisViewModel(
                     _uiState.update {
                         it.copy(
                             isProcessingVoiceCommand = false,
+                            isEnrollingOwnerVoice = false,
                             statusBanner = null,
                             errorBanner = err.localizedMessage ?: "Failed to capture audio"
                         )
                     }
                     return@launch
+                }
+
+                // 1. Owner Voice Biometric Enrollment Flow
+                if (_uiState.value.isEnrollingOwnerVoice) {
+                    engine.voiceBiometricManager.enrollOwnerVoiceFromWav(wavBytes)
+                        .onSuccess {
+                            syncVoiceBiometricState()
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingVoiceCommand = false,
+                                    isEnrollingOwnerVoice = false,
+                                    lastSpeakerMatchPercent = 100,
+                                    statusBanner = "Owner voiceprint enrolled & locked (100% match)",
+                                    errorBanner = null
+                                )
+                            }
+                            speakMessageWithTts("Voice signature enrolled. I will now respond only to your voice.")
+                        }
+                        .onFailure { err ->
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingVoiceCommand = false,
+                                    isEnrollingOwnerVoice = false,
+                                    errorBanner = err.localizedMessage ?: "Voice enrollment failed"
+                                )
+                            }
+                        }
+                    return@launch
+                }
+
+                // 2. Owner Voice Biometric Verification ("Only My Voice")
+                if (engine.voiceBiometricManager.isOwnerVoiceOnlyLocked() &&
+                    engine.voiceBiometricManager.isOwnerVoiceEnrolled()
+                ) {
+                    val verification = engine.voiceBiometricManager.verifySpeaker(wavBytes)
+                    _uiState.update { it.copy(lastSpeakerMatchPercent = verification.similarityPercent) }
+                    if (!verification.isMatch) {
+                        _uiState.update {
+                            it.copy(
+                                isProcessingVoiceCommand = false,
+                                statusBanner = null,
+                                errorBanner = "Voice mismatch (${verification.similarityPercent}%). Locked to owner voice only."
+                            )
+                        }
+                        return@launch
+                    }
                 }
 
                 val currentNotes = (vaultNotesState.value as? DataState.Success)?.data.orEmpty()
@@ -1266,9 +1568,22 @@ class JarvisViewModel(
                 geminiService.processVoiceAudioCommand(
                     wavBytes = wavBytes,
                     vaultNotes = currentNotes,
-                    skills = currentSkills
+                    skills = currentSkills,
+                    preferredModelName = _uiState.value.engineMode.modelName
                 ).onSuccess { resolution ->
-                    // First check if the transcribed phrase matches a deterministic keyword trigger
+                    // 3. Side-Conversation Filtering: Ignore speech not meant for Jarvis
+                    if (!resolution.isAddressedToJarvis || resolution.actionType == "IGNORE_SIDE_TALK") {
+                        _uiState.update {
+                            it.copy(
+                                isProcessingVoiceCommand = false,
+                                statusBanner = "Side conversation ignored",
+                                canUndoDelete = false
+                            )
+                        }
+                        return@onSuccess
+                    }
+
+                    // 4. First check if the transcribed phrase matches a deterministic keyword trigger
                     if (resolution.transcript.isNotBlank() &&
                         executeKeywordTrigger(
                             rawPhrase = resolution.transcript,
@@ -1281,6 +1596,75 @@ class JarvisViewModel(
                     }
 
                     when (resolution.actionType) {
+                        "SLEEP_STOP" -> {
+                            _uiState.update { it.copy(isProcessingVoiceCommand = false) }
+                            stopAllActiveWork()
+                        }
+
+                        "CONFIRM_ACTION" -> {
+                            val pending = _uiState.value.pendingConfirmation
+                            _uiState.update { it.copy(isProcessingVoiceCommand = false) }
+                            if (pending != null) {
+                                confirmPendingAction(pending.targetSummary, pending.payloadText)
+                                speakMessageWithTts(resolution.spokenResponse.ifBlank { "Confirmed." })
+                            }
+                        }
+
+                        "CANCEL_ACTION" -> {
+                            _uiState.update { it.copy(isProcessingVoiceCommand = false) }
+                            cancelPendingAction()
+                            speakMessageWithTts(resolution.spokenResponse.ifBlank { "Cancelled." })
+                        }
+
+                        "OPEN_APP_OR_DEEP_ACTION" -> {
+                            val appKey = resolution.targetApp.ifBlank { resolution.transcript }
+                            val resultMsg = systemController?.openAppOrExecuteDeepAction(
+                                appNameOrRawCommand = appKey,
+                                subAction = resolution.appSubAction,
+                                queryOrTarget = resolution.targetQuery,
+                                messageText = resolution.messageText,
+                                scope = viewModelScope
+                            )?.getOrElse { it.localizedMessage ?: "App launch failed" }
+                                ?: "System controller unavailable"
+
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingVoiceCommand = false,
+                                    statusBanner = resultMsg,
+                                    canUndoDelete = false
+                                )
+                            }
+                            speakMessageWithTts(resolution.spokenResponse.ifBlank { resultMsg })
+                        }
+
+                        "TAKE_SCREENSHOT" -> {
+                            val msg = systemController?.takeSystemScreenshot()
+                                ?.getOrElse { it.localizedMessage ?: "Screenshot unavailable" }
+                                ?: "Taking screenshot"
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingVoiceCommand = false,
+                                    statusBanner = msg,
+                                    canUndoDelete = false
+                                )
+                            }
+                            speakMessageWithTts(resolution.spokenResponse.ifBlank { msg })
+                        }
+
+                        "WAKE_UNLOCK" -> {
+                            val msg = systemController?.wakeScreenAndRequestStandardUnlock()
+                                ?.getOrElse { it.localizedMessage ?: "Wake/Unlock requested" }
+                                ?: "Waking device"
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingVoiceCommand = false,
+                                    statusBanner = msg,
+                                    canUndoDelete = false
+                                )
+                            }
+                            speakMessageWithTts(resolution.spokenResponse.ifBlank { msg })
+                        }
+
                         "CREATE_NEW_NOTE" -> {
                             if (resolution.noteContent.isBlank() ||
                                 resolution.noteContent.equals(resolution.transcript, ignoreCase = true)
@@ -1384,6 +1768,18 @@ class JarvisViewModel(
                                     canUndoDelete = false
                                 )
                             }
+                            if (resolution.transcript.isNotBlank()) {
+                                repository.addChatMessage(
+                                    role = "user",
+                                    content = resolution.transcript,
+                                    modelUsed = _uiState.value.activeModelUsedLabel
+                                )
+                                repository.addChatMessage(
+                                    role = "model",
+                                    content = outputText,
+                                    modelUsed = _uiState.value.activeModelUsedLabel
+                                )
+                            }
                             speakMessageWithTts(outputText)
                         }
                     }
@@ -1398,13 +1794,27 @@ class JarvisViewModel(
                 }
             }
         } else {
-            engine.startRecording(viewModelScope)
+            engine.startRecording(
+                scope = viewModelScope,
+                enableAutoSilenceStop = true,
+                onAutoSilenceDetected = {
+                    if (_uiState.value.isRecordingAudio) {
+                        toggleAudioRecordVoiceCapture(
+                            onNavigateToVault = onNavigateToVault,
+                            onSkillTriggered = onSkillTriggered
+                        )
+                    }
+                }
+            )
                 .onSuccess {
                     _uiState.update {
                         it.copy(
                             isRecordingAudio = true,
                             errorBanner = null,
-                            statusBanner = "Recording voice… Say 'Create new note', 'Search vault', or a skill"
+                            statusBanner = if (it.isEnrollingOwnerVoice)
+                                "Speak 'Hey Jarvis, unlock and execute my commands'…"
+                            else
+                                "Listening (Auto-stops when you finish speaking)…"
                         )
                     }
                 }
@@ -1412,6 +1822,7 @@ class JarvisViewModel(
                     _uiState.update {
                         it.copy(
                             isRecordingAudio = false,
+                            isEnrollingOwnerVoice = false,
                             errorBanner = err.localizedMessage ?: "Microphone permission required"
                         )
                     }
@@ -1540,6 +1951,8 @@ class JarvisViewModel(
                             val outText = outputTranscript?.text.orEmpty().trim()
                             if (inText.isNotEmpty()) {
                                 appendLiveTranscript("YOU", inText)
+                                // Also execute phone actions (open Instagram, WhatsApp, Screenshot, Stop) during Live Voice
+                                executeKeywordTrigger(inText)
                             }
                             if (outText.isNotEmpty()) {
                                 appendLiveTranscript("J.A.R.V.I.S.", outText)

@@ -6,24 +6,30 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -48,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -56,6 +63,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.ui.theme.JarvisAmber
+import com.example.ui.theme.JarvisCyan
+import com.example.ui.theme.JarvisEmerald
 
 enum class VisualEffectsMode(val label: String) {
     HIGH("High 3D"),
@@ -64,18 +74,92 @@ enum class VisualEffectsMode(val label: String) {
 }
 
 enum class JarvisCoreState(val statusTitle: String, val statusSubtitle: String) {
-    STANDBY("STANDBY", "Online · Ready for voice or keyword command"),
-    LISTENING("LISTENING", "Capturing live microphone audio (16kHz PCM)"),
-    THINKING("PROCESSING", "Synthesizing grounded response & tool policy"),
+    STANDBY("STANDBY", "Online · Say 'Jarvis' or tap Voice Cmd"),
+    LISTENING("LISTENING", "Capturing live microphone audio (Auto-VAD)"),
+    THINKING("PROCESSING", "Executing multi-model fallback & system connectors"),
     SPEAKING("SPEAKING", "Android TextToSpeech vocalizing response"),
-    CONFIRMATION("CONFIRMATION GATE", "Awaiting user read-back approval"),
+    CONFIRMATION("CONFIRMATION GATE", "Say 'Confirm' / 'Haan' or 'Cancel'"),
     OFFLINE_OR_ERROR("LOCAL DETERMINISTIC", "Offline command router & local Vault active")
 }
 
 /**
+ * Standalone 3D Futuristic Holographic Logo powered by [JarvisAnimationManager] for the
+ * Welcome / Authentication screen and Live Voice HUD.
+ */
+@Composable
+fun Jarvis3DFuturisticLogo(
+    modifier: Modifier = Modifier,
+    coreState: JarvisCoreState = JarvisCoreState.STANDBY,
+    audioLevel: Float = 0.12f,
+    onClick: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val animationManager = remember { JarvisAnimationManager() }
+    val currentAudioLevel by rememberUpdatedState(audioLevel)
+    var isLifecycleStarted by remember { mutableStateOf(true) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            isLifecycleStarted = event.targetState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(coreState, isLifecycleStarted) {
+        animationManager.setHudState(coreState, view)
+        animationManager.syncEnvironmentState(
+            context = context,
+            inForeground = isLifecycleStarted,
+            requestedMode = VisualEffectsMode.HIGH
+        )
+        animationManager.runAnimationLoop { currentAudioLevel }
+    }
+
+    val primaryAccent = animationManager.smoothedPrimaryColor
+    val secondaryAccent = animationManager.smoothedSecondaryColor
+
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        primaryAccent.copy(alpha = 0.28f),
+                        secondaryAccent.copy(alpha = 0.10f),
+                        Color(0xFF040811)
+                    )
+                )
+            )
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable {
+                        animationManager.triggerMicrophoneHaptic(view, activating = true)
+                        onClick()
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .testTag("jarvis_3d_futuristic_logo"),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            animationManager.drawProceduralHud(this)
+        }
+    }
+}
+
+/**
  * Interactive 3D Procedural Geometric Core for J.A.R.V.I.S. powered by [JarvisAnimationManager].
- * Smoothly transitions between Standby, Listening, Thinking, and Speaking states while
- * automatically throttling or pausing rendering in background, Battery Saver, and Reduced Motion modes.
+ * Smoothly transitions between Standby, Listening, Thinking, and Speaking states, triggers
+ * [android.view.HapticFeedbackConstants] vibrations on microphone activation and confirmation,
+ * displays the unobtrusive [BatteryMonitor] indicator, and provides quick toggles for Always-On
+ * "Jarvis" Wake and Owner Voice Biometric Lock.
  */
 @Composable
 fun Jarvis3DProceduralCore(
@@ -86,9 +170,19 @@ fun Jarvis3DProceduralCore(
     onToggleMic: () -> Unit,
     onOpenLiveVoice: () -> Unit,
     modifier: Modifier = Modifier,
+    isAlwaysOnWakeEnabled: Boolean = false,
+    isWakeSleeping: Boolean = false,
+    isOwnerVoiceEnrolled: Boolean = false,
+    isOwnerVoiceOnlyLocked: Boolean = false,
+    lastSpeakerMatchPercent: Int? = null,
+    activeModelBadge: String = "gemini-3.8-flash",
+    onToggleAlwaysOnWake: () -> Unit = {},
+    onEnrollOwnerVoice: () -> Unit = {},
+    onToggleOwnerVoiceLock: () -> Unit = {},
     animationManager: JarvisAnimationManager = remember { JarvisAnimationManager() }
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentAudioLevel by rememberUpdatedState(audioLevel)
 
@@ -106,7 +200,7 @@ fun Jarvis3DProceduralCore(
     }
 
     LaunchedEffect(coreState, isLifecycleStarted, visualEffectsMode) {
-        animationManager.setHudState(coreState)
+        animationManager.setHudState(coreState, view)
         animationManager.syncEnvironmentState(
             context = context,
             inForeground = isLifecycleStarted,
@@ -122,7 +216,10 @@ fun Jarvis3DProceduralCore(
             .fillMaxWidth()
             .animateContentSize()
             .clip(RoundedCornerShape(20.dp))
-            .clickable { isExpanded = !isExpanded }
+            .clickable {
+                animationManager.triggerActionConfirmationHaptic(view)
+                isExpanded = !isExpanded
+            }
             .semantics {
                 contentDescription = "JARVIS 3D Core Status: ${coreState.statusTitle}. ${coreState.statusSubtitle}"
             }
@@ -142,17 +239,23 @@ fun Jarvis3DProceduralCore(
                 // 3D Procedural Canvas Viewport driven by JarvisAnimationManager
                 Box(
                     modifier = Modifier
-                        .size(if (isExpanded) 136.dp else 88.dp)
+                        .size(if (isExpanded) 142.dp else 94.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.radialGradient(
                                 colors = listOf(
-                                    primaryAccent.copy(alpha = 0.22f),
+                                    primaryAccent.copy(alpha = 0.25f),
                                     Color(0xFF050A12)
                                 )
                             )
                         )
-                        .clickable { onToggleMic() }
+                        .clickable {
+                            animationManager.triggerMicrophoneHaptic(
+                                view = view,
+                                activating = coreState != JarvisCoreState.LISTENING
+                            )
+                            onToggleMic()
+                        }
                         .testTag("jarvis_3d_core_canvas"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -165,30 +268,49 @@ fun Jarvis3DProceduralCore(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = primaryAccent.copy(alpha = 0.18f),
-                            border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.5f))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = coreState.statusTitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = primaryAccent,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = primaryAccent.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.5f))
+                            ) {
+                                Text(
+                                    text = if (isWakeSleeping) "MUTED ('JARVIS')" else coreState.statusTitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = primaryAccent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                            if (isOwnerVoiceOnlyLocked) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = JarvisEmerald.copy(alpha = 0.18f),
+                                    border = BorderStroke(1.dp, JarvisEmerald.copy(alpha = 0.5f))
+                                ) {
+                                    Text(
+                                        text = if (lastSpeakerMatchPercent != null)
+                                            "VOICE ${lastSpeakerMatchPercent}%"
+                                        else
+                                            "VOICE LOCK",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = JarvisEmerald,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            text = if (animationManager.targetFps == 0)
-                                "Paused"
-                            else
-                                "${visualEffectsMode.label} · ${animationManager.targetFps}fps",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+
+                        // Unobtrusive HUD Battery Monitor status indicator
+                        BatteryMonitor(compact = true)
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
@@ -206,7 +328,13 @@ fun Jarvis3DProceduralCore(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         FilledTonalButton(
-                            onClick = onToggleMic,
+                            onClick = {
+                                animationManager.triggerMicrophoneHaptic(
+                                    view = view,
+                                    activating = coreState != JarvisCoreState.LISTENING
+                                )
+                                onToggleMic()
+                            },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.testTag("core_quick_mic_button")
                         ) {
@@ -223,7 +351,10 @@ fun Jarvis3DProceduralCore(
                         }
 
                         OutlinedButton(
-                            onClick = onOpenLiveVoice,
+                            onClick = {
+                                animationManager.triggerActionConfirmationHaptic(view)
+                                onOpenLiveVoice()
+                            },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.testTag("core_open_live_voice_button")
                         ) {
@@ -245,17 +376,120 @@ fun Jarvis3DProceduralCore(
                 )
             }
 
+            // Quick Voice Wake & Owner Voice Biometric Strip
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = isAlwaysOnWakeEnabled,
+                    onClick = {
+                        animationManager.triggerActionConfirmationHaptic(view)
+                        onToggleAlwaysOnWake()
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Hearing,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = if (isAlwaysOnWakeEnabled) "Wake 'Jarvis': ON" else "Wake 'Jarvis': OFF",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    modifier = Modifier.testTag("toggle_always_on_wake_chip")
+                )
+
+                FilterChip(
+                    selected = isOwnerVoiceOnlyLocked,
+                    onClick = {
+                        animationManager.triggerActionConfirmationHaptic(view)
+                        if (!isOwnerVoiceEnrolled) {
+                            onEnrollOwnerVoice()
+                        } else {
+                            onToggleOwnerVoiceLock()
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isOwnerVoiceEnrolled) Icons.Default.VerifiedUser else Icons.Default.RecordVoiceOver,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = if (isOwnerVoiceOnlyLocked) JarvisEmerald else JarvisAmber
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = when {
+                                !isOwnerVoiceEnrolled -> "Enroll My Voice"
+                                isOwnerVoiceOnlyLocked -> "Only My Voice: ON"
+                                else -> "Only My Voice: OFF"
+                            },
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    modifier = Modifier.testTag("toggle_owner_voice_lock_chip")
+                )
+
+                if (isOwnerVoiceEnrolled) {
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            animationManager.triggerMicrophoneHaptic(view, activating = true)
+                            onEnrollOwnerVoice()
+                        },
+                        label = {
+                            Text("Re-Train Voice", style = MaterialTheme.typography.labelSmall)
+                        }
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = JarvisCyan.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, JarvisCyan.copy(alpha = 0.35f))
+                ) {
+                    Text(
+                        text = activeModelBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisCyan,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
             AnimatedVisibility(visible = isExpanded) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 10.dp)
                 ) {
-                    Text(
-                        text = "Visual Effects & Frame Rate",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Visual Effects & Frame Rate",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (animationManager.targetFps == 0)
+                                "Paused"
+                            else
+                                "${visualEffectsMode.label} · ${animationManager.targetFps}fps",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -264,7 +498,10 @@ fun Jarvis3DProceduralCore(
                         VisualEffectsMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = visualEffectsMode == mode,
-                                onClick = { onSelectVisualEffectsMode(mode) },
+                                onClick = {
+                                    animationManager.triggerActionConfirmationHaptic(view)
+                                    onSelectVisualEffectsMode(mode)
+                                },
                                 label = {
                                     Text(
                                         text = mode.label,

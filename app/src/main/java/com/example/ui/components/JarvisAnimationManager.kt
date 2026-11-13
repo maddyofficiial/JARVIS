@@ -1,8 +1,14 @@
 package com.example.ui.components
 
 import android.content.Context
+import android.os.Build
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -10,12 +16,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import com.example.ui.theme.JarvisAmber
 import com.example.ui.theme.JarvisCyan
@@ -30,9 +38,10 @@ import kotlin.math.sin
 
 /**
  * Manages procedural 3D/Canvas HUD animation states (Standby, Listening, Thinking, Speaking,
- * Confirmation, OfflineOrError) with smooth parameter & color transitions (`lerp`) and automatic
- * frame-rate throttling when the app is in the background, Battery Saver is active, or
- * system Reduced Motion is enabled.
+ * Confirmation, OfflineOrError) with smooth parameter & color transitions (`lerp`),
+ * [HapticFeedbackConstants] tactile feedback when activating the microphone or confirming actions,
+ * and automatic frame-rate throttling when the app is in the background, Battery Saver is active,
+ * or system Reduced Motion is enabled.
  */
 class JarvisAnimationManager {
 
@@ -91,6 +100,9 @@ class JarvisAnimationManager {
     var targetFps by mutableIntStateOf(60)
         private set
 
+    var lastTriggeredHapticConstant by mutableIntStateOf(HapticFeedbackConstants.VIRTUAL_KEY)
+        private set
+
     private val polyhedronVertices = listOf(
         HudPoint3D(0f, 1f, 0f),
         HudPoint3D(0f, -1f, 0f),
@@ -105,7 +117,16 @@ class JarvisAnimationManager {
         HudPoint3D(0.58f, 0.58f, -0.58f),
         HudPoint3D(-0.58f, 0.58f, -0.58f),
         HudPoint3D(0.58f, -0.58f, -0.58f),
-        HudPoint3D(-0.58f, -0.58f, -0.58f)
+        HudPoint3D(-0.58f, -0.58f, -0.58f),
+        // Outer icosahedral cage vertices for 3D depth
+        HudPoint3D(0f, 0.85f, 0.52f),
+        HudPoint3D(0f, -0.85f, 0.52f),
+        HudPoint3D(0f, 0.85f, -0.52f),
+        HudPoint3D(0f, -0.85f, -0.52f),
+        HudPoint3D(0.52f, 0f, 0.85f),
+        HudPoint3D(-0.52f, 0f, 0.85f),
+        HudPoint3D(0.52f, 0f, -0.85f),
+        HudPoint3D(-0.52f, 0f, -0.85f)
     )
 
     private val polyhedronEdges = listOf(
@@ -114,8 +135,100 @@ class JarvisAnimationManager {
         2 to 4, 4 to 3, 3 to 5, 5 to 2,
         6 to 7, 7 to 9, 9 to 8, 8 to 6,
         10 to 11, 11 to 13, 13 to 12, 12 to 10,
-        6 to 10, 7 to 11, 8 to 12, 9 to 13
+        6 to 10, 7 to 11, 8 to 12, 9 to 13,
+        0 to 14, 0 to 16, 1 to 15, 1 to 17,
+        4 to 18, 4 to 19, 5 to 20, 5 to 21,
+        14 to 18, 14 to 19, 16 to 20, 16 to 21,
+        15 to 18, 15 to 19, 17 to 20, 17 to 21
     )
+
+    /**
+     * Triggers subtle, satisfying haptic feedback via [HapticFeedbackConstants] when the user
+     * activates or stops the microphone.
+     */
+    fun triggerMicrophoneHaptic(
+        view: View?,
+        activating: Boolean = true,
+        context: Context? = view?.context
+    ) {
+        val constant = if (activating) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.CONFIRM
+            } else {
+                HapticFeedbackConstants.VIRTUAL_KEY
+            }
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
+        }
+        lastTriggeredHapticConstant = constant
+        performHapticFeedbackSafe(view, constant, durationMs = if (activating) 22L else 14L, context = context)
+    }
+
+    /**
+     * Triggers tactile confirmation feedback via [HapticFeedbackConstants] when the user
+     * confirms an action, executes a skill, or triggers a voice command.
+     */
+    fun triggerActionConfirmationHaptic(
+        view: View?,
+        context: Context? = view?.context
+    ) {
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.LONG_PRESS
+        }
+        lastTriggeredHapticConstant = constant
+        performHapticFeedbackSafe(view, constant, durationMs = 28L, context = context)
+    }
+
+    /**
+     * Triggers tactile rejection/stop feedback via [HapticFeedbackConstants] when cancelling or stopping.
+     */
+    fun triggerRejectOrStopHaptic(
+        view: View?,
+        context: Context? = view?.context
+    ) {
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.REJECT
+        } else {
+            HapticFeedbackConstants.VIRTUAL_KEY
+        }
+        lastTriggeredHapticConstant = constant
+        performHapticFeedbackSafe(view, constant, durationMs = 32L, context = context)
+    }
+
+    private fun performHapticFeedbackSafe(
+        view: View?,
+        hapticConstant: Int,
+        durationMs: Long,
+        context: Context?
+    ) {
+        val performedByView = runCatching {
+            view?.performHapticFeedback(hapticConstant) == true
+        }.getOrDefault(false)
+
+        if (!performedByView && context != null) {
+            runCatching {
+                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                    vm?.defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                }
+                if (vibrator?.hasVibrator() == true) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vibrator.vibrate(
+                            VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator.vibrate(durationMs)
+                    }
+                }
+            }
+        }
+    }
 
     fun syncEnvironmentState(
         context: Context,
@@ -146,8 +259,16 @@ class JarvisAnimationManager {
         }
     }
 
-    fun setHudState(state: JarvisCoreState) {
+    fun setHudState(state: JarvisCoreState, view: View? = null) {
+        val previous = currentState
         currentState = state
+        if (previous != state && view != null) {
+            when (state) {
+                JarvisCoreState.LISTENING -> triggerMicrophoneHaptic(view, activating = true)
+                JarvisCoreState.CONFIRMATION -> triggerActionConfirmationHaptic(view)
+                else -> {}
+            }
+        }
     }
 
     /**
@@ -215,56 +336,56 @@ class JarvisAnimationManager {
     private fun resolveProfileForState(state: JarvisCoreState, audioLevel: Float): TargetHudProfile {
         return when (state) {
             JarvisCoreState.STANDBY -> TargetHudProfile(
-                angularVelocity = 0.95f,
-                baseScale = 1.0f + 0.03f * sin(phaseRadians),
+                angularVelocity = 1.05f,
+                baseScale = 1.0f + 0.04f * sin(phaseRadians),
                 ringSpread = 1.0f,
-                glowAlpha = 0.55f,
-                waveSensitivity = 0.03f,
+                glowAlpha = 0.62f,
+                waveSensitivity = 0.035f,
                 primaryColor = JarvisCyan,
                 secondaryColor = JarvisAmber
             )
             JarvisCoreState.LISTENING -> TargetHudProfile(
-                angularVelocity = 2.4f + audioLevel * 1.4f,
-                baseScale = 1.06f + audioLevel * 0.25f,
-                ringSpread = 1.08f + audioLevel * 0.16f,
-                glowAlpha = 0.85f,
-                waveSensitivity = (0.08f + audioLevel * 0.16f).coerceIn(0.08f, 0.24f),
+                angularVelocity = 2.6f + audioLevel * 1.6f,
+                baseScale = 1.08f + audioLevel * 0.26f,
+                ringSpread = 1.10f + audioLevel * 0.16f,
+                glowAlpha = 0.90f,
+                waveSensitivity = (0.09f + audioLevel * 0.17f).coerceIn(0.09f, 0.26f),
                 primaryColor = JarvisCyan,
                 secondaryColor = JarvisRose
             )
             JarvisCoreState.THINKING -> TargetHudProfile(
-                angularVelocity = 3.2f,
-                baseScale = 1.04f + 0.06f * cos(phaseRadians * 2f),
-                ringSpread = 1.12f,
-                glowAlpha = 0.88f,
-                waveSensitivity = 0.07f,
+                angularVelocity = 3.4f,
+                baseScale = 1.05f + 0.07f * cos(phaseRadians * 2f),
+                ringSpread = 1.13f,
+                glowAlpha = 0.92f,
+                waveSensitivity = 0.08f,
                 primaryColor = JarvisAmber,
                 secondaryColor = JarvisCyan
             )
             JarvisCoreState.SPEAKING -> TargetHudProfile(
-                angularVelocity = 2.1f,
-                baseScale = 1.05f + 0.10f * sin(phaseRadians * 3f),
-                ringSpread = 1.06f,
-                glowAlpha = 0.82f,
-                waveSensitivity = 0.11f,
+                angularVelocity = 2.25f,
+                baseScale = 1.06f + 0.11f * sin(phaseRadians * 3f),
+                ringSpread = 1.08f,
+                glowAlpha = 0.86f,
+                waveSensitivity = 0.12f,
                 primaryColor = JarvisEmerald,
                 secondaryColor = JarvisCyan
             )
             JarvisCoreState.CONFIRMATION -> TargetHudProfile(
-                angularVelocity = 1.5f,
-                baseScale = 1.04f,
-                ringSpread = 1.05f,
-                glowAlpha = 0.78f,
-                waveSensitivity = 0.05f,
+                angularVelocity = 1.6f,
+                baseScale = 1.05f,
+                ringSpread = 1.06f,
+                glowAlpha = 0.80f,
+                waveSensitivity = 0.06f,
                 primaryColor = JarvisAmber,
                 secondaryColor = JarvisRose
             )
             JarvisCoreState.OFFLINE_OR_ERROR -> TargetHudProfile(
-                angularVelocity = 0.65f,
+                angularVelocity = 0.70f,
                 baseScale = 0.96f,
-                ringSpread = 0.95f,
-                glowAlpha = 0.50f,
-                waveSensitivity = 0.025f,
+                ringSpread = 0.96f,
+                glowAlpha = 0.55f,
+                waveSensitivity = 0.03f,
                 primaryColor = JarvisRose,
                 secondaryColor = JarvisAmber
             )
@@ -272,7 +393,8 @@ class JarvisAnimationManager {
     }
 
     /**
-     * Renders the 3D perspective-projected core, gimbal rings, and audio-reactive waveform onto a Compose [DrawScope].
+     * Renders the 3D perspective-projected holographic core, counter-rotating gyroscope rings,
+     * depth-sorted vertices, and audio-reactive waveform onto a Compose [DrawScope].
      */
     fun drawProceduralHud(drawScope: DrawScope) = with(drawScope) {
         val cx = size.width / 2f
@@ -280,22 +402,22 @@ class JarvisAnimationManager {
         val minDim = size.minDimension
         val isLowPowerRender = isBatterySaverActive || visualEffectsMode == VisualEffectsMode.BATTERY_SAVER
 
-        val outerRadius = (minDim * 0.43f) * smoothedRingSpread
-        val coreScale = (minDim * 0.24f) * smoothedCoreScale
+        val outerRadius = (minDim * 0.44f) * smoothedRingSpread
+        val coreScale = (minDim * 0.25f) * smoothedCoreScale
 
-        // 1. Subtle HUD Scan Grid (skipped in Battery Saver to conserve GPU fill rate)
+        // 1. Subtle Holographic HUD Scan Grid (skipped in Battery Saver to conserve GPU fill rate)
         if (!isLowPowerRender) {
             val gridStep = minDim / 6f
             for (i in 1..5) {
                 val pos = i * gridStep
                 drawLine(
-                    color = smoothedPrimaryColor.copy(alpha = 0.06f),
+                    color = smoothedPrimaryColor.copy(alpha = 0.07f),
                     start = Offset(pos, 0f),
                     end = Offset(pos, size.height),
                     strokeWidth = 1f
                 )
                 drawLine(
-                    color = smoothedPrimaryColor.copy(alpha = 0.06f),
+                    color = smoothedPrimaryColor.copy(alpha = 0.07f),
                     start = Offset(0f, pos),
                     end = Offset(size.width, pos),
                     strokeWidth = 1f
@@ -303,48 +425,65 @@ class JarvisAnimationManager {
             }
         }
 
-        // 2. Outer Azimuth Ring
+        // 2. Outer Segmented Holographic Telemetry Bezel
+        val degPhase = (phaseRadians * 180f / PI.toFloat())
+        rotate(degrees = degPhase * 0.55f, pivot = Offset(cx, cy)) {
+            val bezelDiameter = outerRadius * 2.04f
+            val topLeft = Offset(cx - bezelDiameter / 2f, cy - bezelDiameter / 2f)
+            for (startAngle in listOf(0f, 90f, 180f, 270f)) {
+                drawArc(
+                    color = smoothedPrimaryColor.copy(alpha = 0.52f),
+                    startAngle = startAngle + 8f,
+                    sweepAngle = 54f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = Size(bezelDiameter, bezelDiameter),
+                    style = Stroke(width = 3.2f, cap = StrokeCap.Round)
+                )
+            }
+        }
+
         drawCircle(
-            color = smoothedPrimaryColor.copy(alpha = 0.38f),
+            color = smoothedPrimaryColor.copy(alpha = 0.36f),
             radius = outerRadius,
             center = Offset(cx, cy),
             style = Stroke(
                 width = 2f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), phaseRadians * 20f)
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), phaseRadians * 22f)
             )
         )
 
         // 3. Radial Audio / Vocal Waveform Spokes
         val spokeCount = when {
-            isLowPowerRender -> 8
-            visualEffectsMode == VisualEffectsMode.BALANCED -> 16
-            else -> 24
+            isLowPowerRender -> 10
+            visualEffectsMode == VisualEffectsMode.BALANCED -> 18
+            else -> 28
         }
         for (i in 0 until spokeCount) {
             val angle = (i.toFloat() / spokeCount) * 2f * PI.toFloat() + phaseRadians * 0.45f
             val harmonic = 0.5f + 0.5f * sin(angle * 3f + phaseRadians * 4f)
             val waveOffset = minDim * smoothedWaveAmplitude * harmonic
             val rInner = outerRadius - waveOffset
-            val rOuter = outerRadius + waveOffset * 0.55f
+            val rOuter = outerRadius + waveOffset * 0.6f
             drawLine(
                 color = if (i % 3 == 0)
-                    smoothedSecondaryColor.copy(alpha = 0.78f)
+                    smoothedSecondaryColor.copy(alpha = 0.82f)
                 else
-                    smoothedPrimaryColor.copy(alpha = 0.58f),
+                    smoothedPrimaryColor.copy(alpha = 0.62f),
                 start = Offset(cx + rInner * cos(angle), cy + rInner * sin(angle)),
                 end = Offset(cx + rOuter * cos(angle), cy + rOuter * sin(angle)),
-                strokeWidth = 2.2f,
+                strokeWidth = 2.4f,
                 cap = StrokeCap.Round
             )
         }
 
-        // 4. 3D Perspective-Projected Gimbal Rings
-        val ringCount = if (isLowPowerRender) 1 else 2
-        val ringSegments = if (isLowPowerRender) 18 else 28
+        // 4. 3D Perspective-Projected Gyroscope Gimbal Rings
+        val ringCount = if (isLowPowerRender) 1 else 3
+        val ringSegments = if (isLowPowerRender) 18 else 32
         for (ringIdx in 0 until ringCount) {
-            val tiltX = phaseRadians * (if (ringIdx == 0) 1.1f else -0.8f) + ringIdx * 1.1f
-            val tiltY = phaseRadians * (if (ringIdx == 0) 0.7f else 1.3f)
-            val ringRadius = minDim * (0.34f - ringIdx * 0.05f) * smoothedRingSpread
+            val tiltX = phaseRadians * (if (ringIdx % 2 == 0) 1.15f else -0.85f) + ringIdx * 1.05f
+            val tiltY = phaseRadians * (if (ringIdx == 0) 0.75f else if (ringIdx == 1) 1.35f else -1.1f)
+            val ringRadius = minDim * (0.36f - ringIdx * 0.045f) * smoothedRingSpread
             var prevPt: Offset? = null
             for (s in 0..ringSegments) {
                 val theta = (s.toFloat() / ringSegments) * 2f * PI.toFloat()
@@ -357,24 +496,25 @@ class JarvisAnimationManager {
                 val pt = Offset(cx + rx * perspective, cy + vy * perspective)
                 if (prevPt != null) {
                     drawLine(
-                        color = if (ringIdx == 0)
-                            smoothedPrimaryColor.copy(alpha = 0.62f)
-                        else
-                            smoothedSecondaryColor.copy(alpha = 0.46f),
+                        color = when (ringIdx) {
+                            0 -> smoothedPrimaryColor.copy(alpha = 0.68f)
+                            1 -> smoothedSecondaryColor.copy(alpha = 0.52f)
+                            else -> Color.White.copy(alpha = 0.35f)
+                        },
                         start = prevPt,
                         end = pt,
-                        strokeWidth = 1.6f
+                        strokeWidth = if (ringIdx == 0) 1.9f else 1.4f
                     )
                 }
                 prevPt = pt
             }
         }
 
-        // 5. 3D Polyhedron Wireframe Core
-        val cosX = cos(phaseRadians * 0.9f)
-        val sinX = sin(phaseRadians * 0.9f)
-        val cosY = cos(phaseRadians * 1.25f)
-        val sinY = sin(phaseRadians * 1.25f)
+        // 5. 3D Polyhedron & Icosahedral Wireframe Core + Glowing Vertex Nodes
+        val cosX = cos(phaseRadians * 0.92f)
+        val sinX = sin(phaseRadians * 0.92f)
+        val cosY = cos(phaseRadians * 1.28f)
+        val sinY = sin(phaseRadians * 1.28f)
 
         val projected = polyhedronVertices.map { v ->
             val y1 = v.y * cosX - v.z * sinX
@@ -396,23 +536,35 @@ class JarvisAnimationManager {
                 color = smoothedPrimaryColor.copy(alpha = avgZ * smoothedGlowAlpha),
                 start = pA,
                 end = pB,
-                strokeWidth = 1.8f * avgZ,
+                strokeWidth = 1.9f * avgZ,
                 cap = StrokeCap.Round
             )
         }
 
-        // 6. Inner Energy Nucleus
+        if (!isLowPowerRender) {
+            for ((pt, z) in projected) {
+                val depthAlpha = ((z + 1.2f) * 0.55f).coerceIn(0.2f, 0.95f)
+                drawCircle(
+                    color = Color.White.copy(alpha = depthAlpha * 0.85f),
+                    radius = (2.4f * depthAlpha).coerceAtLeast(1.2f),
+                    center = pt
+                )
+            }
+        }
+
+        // 6. Inner Volumetric Energy Nucleus
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.92f),
+                    Color.White.copy(alpha = 0.95f),
                     smoothedPrimaryColor.copy(alpha = smoothedGlowAlpha),
+                    smoothedSecondaryColor.copy(alpha = smoothedGlowAlpha * 0.35f),
                     Color.Transparent
                 ),
                 center = Offset(cx, cy),
-                radius = coreScale * 0.56f
+                radius = coreScale * 0.62f
             ),
-            radius = coreScale * 0.56f,
+            radius = coreScale * 0.62f,
             center = Offset(cx, cy)
         )
     }

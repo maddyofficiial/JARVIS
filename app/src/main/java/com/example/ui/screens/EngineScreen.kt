@@ -73,7 +73,9 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.JarvisEngineMode
 import com.example.data.model.Skill
 import com.example.data.model.VaultNote
+import com.example.ui.components.BatteryMonitor
 import com.example.ui.components.Jarvis3DProceduralCore
+import com.example.ui.components.JarvisAnimationManager
 import com.example.ui.components.JarvisCoreState
 import com.example.ui.components.VisualEffectsMode
 import com.example.ui.theme.JarvisAmber
@@ -81,6 +83,7 @@ import com.example.ui.theme.JarvisEmerald
 import com.example.ui.theme.JarvisPurple
 import com.example.ui.viewmodel.DataState
 import com.example.ui.viewmodel.JarvisUiState
+import androidx.compose.ui.platform.LocalView
 
 @Composable
 fun EngineScreen(
@@ -98,9 +101,14 @@ fun EngineScreen(
     onNavigateToVault: () -> Unit,
     onToggleAudioRecordVoice: () -> Unit = {},
     onOpenLiveVoiceTab: () -> Unit = {},
-    onSelectVisualEffectsMode: (VisualEffectsMode) -> Unit = {}
+    onSelectVisualEffectsMode: (VisualEffectsMode) -> Unit = {},
+    onToggleAlwaysOnWake: (Boolean) -> Unit = {},
+    onEnrollOwnerVoice: () -> Unit = {},
+    onToggleOwnerVoiceLock: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val hostView = LocalView.current
+    val animationManager = remember { JarvisAnimationManager() }
     var promptInput by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -111,7 +119,16 @@ fun EngineScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
+            animationManager.triggerMicrophoneHaptic(hostView, activating = true)
             onToggleAudioRecordVoice()
+        }
+    }
+
+    val wakePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onToggleAlwaysOnWake(!uiState.isAlwaysOnWakeEnabled)
         }
     }
 
@@ -121,7 +138,21 @@ fun EngineScreen(
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (hasPerm) {
+            animationManager.triggerMicrophoneHaptic(hostView, activating = !uiState.isRecordingAudio)
             onToggleAudioRecordVoice()
+        } else {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val handleEnrollVoiceClick = {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            animationManager.triggerActionConfirmationHaptic(hostView)
+            onEnrollOwnerVoice()
         } else {
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -148,7 +179,7 @@ fun EngineScreen(
             .fillMaxSize()
             .padding(horizontal = 16.dp)
     ) {
-        // Control Header Bar
+        // Control Header Bar with Unobtrusive BatteryMonitor Status Indicator
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -179,7 +210,12 @@ fun EngineScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        BatteryMonitor(compact = true)
+
                         if (uiState.isSpeakingTts) {
                             IconButton(
                                 onClick = onStopTts,
@@ -223,7 +259,10 @@ fun EngineScreen(
                         val selected = uiState.engineMode == mode
                         FilterChip(
                             selected = selected,
-                            onClick = { onSelectEngineMode(mode) },
+                            onClick = {
+                                animationManager.triggerActionConfirmationHaptic(hostView)
+                                onSelectEngineMode(mode)
+                            },
                             label = {
                                 Text(
                                     text = mode.badge,
@@ -306,7 +345,10 @@ fun EngineScreen(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSendPrompt(skill.command) }
+                            .clickable {
+                                animationManager.triggerActionConfirmationHaptic(hostView)
+                                onSendPrompt(skill.command)
+                            }
                             .testTag("quick_skill_${skill.command.removePrefix("/")}")
                     ) {
                         Row(
@@ -364,14 +406,42 @@ fun EngineScreen(
                     visualEffectsMode = uiState.visualEffectsMode,
                     onSelectVisualEffectsMode = onSelectVisualEffectsMode,
                     onToggleMic = handleMicClick,
-                    onOpenLiveVoice = onOpenLiveVoiceTab
+                    onOpenLiveVoice = onOpenLiveVoiceTab,
+                    isAlwaysOnWakeEnabled = uiState.isAlwaysOnWakeEnabled,
+                    isWakeSleeping = uiState.isWakeSleeping,
+                    isOwnerVoiceEnrolled = uiState.isOwnerVoiceEnrolled,
+                    isOwnerVoiceOnlyLocked = uiState.isOwnerVoiceOnlyLocked,
+                    lastSpeakerMatchPercent = uiState.lastSpeakerMatchPercent,
+                    activeModelBadge = uiState.activeModelUsedLabel.ifBlank { uiState.engineMode.badge },
+                    onToggleAlwaysOnWake = {
+                        val hasPerm = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasPerm) {
+                            onToggleAlwaysOnWake(!uiState.isAlwaysOnWakeEnabled)
+                        } else {
+                            wakePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    onEnrollOwnerVoice = handleEnrollVoiceClick,
+                    onToggleOwnerVoiceLock = {
+                        if (uiState.isOwnerVoiceEnrolled) {
+                            onToggleOwnerVoiceLock(!uiState.isOwnerVoiceOnlyLocked)
+                        } else {
+                            handleEnrollVoiceClick()
+                        }
+                    }
                 )
             }
 
             if (messages.isEmpty() && !uiState.isGenerating) {
                 item {
                     QuickLaunchGridCard(
-                        onQuickCommand = { onSendPrompt(it) }
+                        onQuickCommand = {
+                            animationManager.triggerActionConfirmationHaptic(hostView)
+                            onSendPrompt(it)
+                        }
                     )
                 }
             }
@@ -410,17 +480,7 @@ fun EngineScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = {
-                        val hasPerm = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (hasPerm) {
-                            onToggleAudioRecordVoice()
-                        } else {
-                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                    },
+                    onClick = handleMicClick,
                     enabled = !uiState.isProcessingVoiceCommand,
                     colors = IconButtonDefaults.iconButtonColors(
                         containerColor = if (uiState.isRecordingAudio)
@@ -456,7 +516,7 @@ fun EngineScreen(
                     onValueChange = { promptInput = it },
                     placeholder = {
                         Text(
-                            text = "Command J.A.R.V.I.S.…",
+                            text = "Say 'Jarvis' or speak any command…",
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -478,6 +538,7 @@ fun EngineScreen(
                 IconButton(
                     onClick = {
                         if (promptInput.isNotBlank() && !uiState.isGenerating) {
+                            animationManager.triggerActionConfirmationHaptic(hostView)
                             val toSend = promptInput
                             promptInput = ""
                             onSendPrompt(toSend)
@@ -525,21 +586,21 @@ private fun QuickLaunchGridCard(
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
-                text = "QUICK ACTIONS",
+                text = "VOICE & SYSTEM TRIGGERS",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             val starterCommands = listOf(
-                "Create new note" to "Keyword: Create New Note",
-                "Search vault offers" to "Keyword: Search Vault (Offers)",
-                "/plan-day" to "Daily Priority Plan",
+                "Open WhatsApp" to "Launch WhatsApp",
+                "Open Instagram and search" to "Instagram Search / Story / Reels",
+                "Open Facebook story" to "Facebook Story / Feed",
+                "Take screenshot" to "Capture System Screenshot",
+                "Create new note" to "Voice Note in Vault",
+                "Search vault offers" to "Search Vault by Keyword",
                 "/wallpaper Arc Reactor Cyan AMOLED HUD" to "Apply Arc Reactor Wallpaper",
-                "/protocol Work Mode" to "Engage Work Mode Protocol",
-                "/numbers" to "Weekly Metrics Delta",
-                "/inbox" to "Draft Client Replies",
-                "/hardware torch on" to "Toggle Flashlight"
+                "/protocol Work Mode" to "Engage Work Mode Protocol"
             )
 
             starterCommands.forEach { (cmd, label) ->
