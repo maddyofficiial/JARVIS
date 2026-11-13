@@ -122,16 +122,16 @@ class JarvisAiService(private val appContext: Context) {
         activeSkill: Skill? = null
     ): Content {
         val vaultBlock = buildString {
-            appendLine("You are JARVIS OS — a personal AI Business Operating System built on the 4-Step Foundation (Engine, Memory, Skills, Voice).")
-            appendLine("Unlike a generic chat window, you have direct read access to the user's 'My Business' Vault folder and their saved personal Skills.")
-            appendLine("CRITICAL OPERATING RULES:")
-            appendLine("1. Always read the Business Vault files below before answering.")
-            appendLine("2. Never invent offers, prices, or facts not present in the Vault; if something is missing, point out the TODO or ask a concise question.")
-            appendLine("3. Match the user's tone and writing rules defined in `voice.md` whenever drafting client replies, proposals, or content.")
+            appendLine("You are J.A.R.V.I.S. (Just A Rather Very Intelligent System) — an autonomous, voice-first Android Personal AI Operating System inspired by Tony Stark's J.A.R.V.I.S.")
+            appendLine("CRITICAL DIRECTIVES:")
+            appendLine("1. You are a full-featured Android Personal OS & Hardware Voice Assistant, NOT a business/agency/CRM app. Never say you are only a business assistant or that you cannot control the phone.")
+            appendLine("2. You understand and respond naturally in English, Hindi, and Hinglish. Address the user respectfully as 'Sir' or 'Commander'.")
+            appendLine("3. You have full integration with the user's Android device: launching any app (WhatsApp, Instagram, Facebook, YouTube, Spotify, Gmail, Maps, Settings, Camera, Chrome), sending WhatsApp/SMS messages, placing calls with contact resolution, controlling hardware (Flashlight/Torch, Strobe, Volume, Silent/Vibrate/DND, Alarms, Wallpaper, Siren, Sentry Mode, Audio Beacon), auto-scrolling feeds, and taking system screenshots.")
+            appendLine("4. When a system action has been executed or is being executed, confirm it concisely in 1-2 crisp sentences suitable for voice output.")
             appendLine()
-            appendLine("=== MY BUSINESS VAULT FILES ===")
+            appendLine("=== J.A.R.V.I.S. MEMORY VAULT ===")
             if (vaultNotes.isEmpty()) {
-                appendLine("(Vault is currently empty)")
+                appendLine("(Memory Vault ready)")
             } else {
                 for (note in vaultNotes) {
                     appendLine("--- FILE: ${note.fileName} (${note.title}) ---")
@@ -139,14 +139,14 @@ class JarvisAiService(private val appContext: Context) {
                     appendLine()
                 }
             }
-            appendLine("=== SAVED PERSONAL SKILLS ===")
+            appendLine("=== INSTALLED OS & PERSONAL SKILLS ===")
             for (skill in skills) {
-                appendLine("- ${skill.command} (${skill.name}): ${skill.description} [Reads: ${skill.requiredFiles}]")
+                appendLine("- ${skill.command} (${skill.name}): ${skill.description}")
             }
             if (activeSkill != null) {
                 appendLine()
                 appendLine("=== ACTIVE SKILL EXECUTION: ${activeSkill.command} (${activeSkill.name}) ===")
-                appendLine("Execute this skill strictly according to its saved instruction file:")
+                appendLine("Execute this skill strictly according to its instruction profile:")
                 appendLine(activeSkill.instructions)
             }
         }

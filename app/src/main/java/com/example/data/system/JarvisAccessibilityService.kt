@@ -4,9 +4,14 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Path
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.util.Log
@@ -23,11 +28,25 @@ enum class ScrollDirection {
 }
 
 /**
- * Opt-in Android [AccessibilityService] for J.A.R.V.I.S. that executes safe UI interactions
- * (`performScroll`, `goBack`, `goHome`, `takeScreenshot`, `openNotifications`, `openQuickSettings`,
- * `openRecents`, `lockScreen`, and `performInAppSearchOrClick`) while strictly enforcing privacy
- * and security guards to ignore secure windows, password/PIN/OTP fields, permission dialogs,
- * and banking/payment apps.
+ * Structured representation of a voice intent mapped by the Accessibility Command Router.
+ */
+data class AccessibilityRoutedAction(
+    val actionType: String,
+    val targetPackage: String?,
+    val summary: String
+)
+
+/**
+ * Opt-in Android [AccessibilityService] for J.A.R.V.I.S. that implements:
+ * 1. **Accessibility Command Router (`routeVoiceIntentToAppAction`)**: Maps natural voice intents
+ *    (e.g., "Open Instagram", "Send message on WhatsApp", "Open Instagram Reels", "Play on YouTube",
+ *    "Click Send", "Skip Ad") to specific app-launch actions using [PackageManager] and [Intent] creation,
+ *    combined with safe in-app UI node automation.
+ * 2. **Safe Gesture & Global Navigation**: `performScroll`, `goBack`, `goHome`, `takeScreenshot`,
+ *    `openNotificationsShade`, `openQuickSettingsShade`, `openRecentApps`, `lockDeviceScreen`.
+ * 3. **Strict Privacy & Security Guards (`checkPrivacyAndSecurityGuard`)**: Explicitly ignores and
+ *    refuses to inspect or interact with banking/UPI/wallet apps, password/PIN/OTP fields,
+ *    permission controller dialogs, and secure system windows.
  */
 class JarvisAccessibilityService : AccessibilityService() {
 
@@ -58,7 +77,8 @@ class JarvisAccessibilityService : AccessibilityService() {
             "com.android.permissioncontroller",       // System Permission Controller
             "com.google.android.permissioncontroller",
             "com.android.packageinstaller",
-            "com.google.android.packageinstaller"
+            "com.google.android.packageinstaller",
+            "com.android.systemui.biometrics"
         )
 
         private val BLOCKED_PACKAGE_KEYWORDS = listOf(
@@ -95,6 +115,26 @@ class JarvisAccessibilityService : AccessibilityService() {
             "biometric"
         )
 
+        private val KNOWN_APP_PACKAGES = mapOf(
+            "instagram" to "com.instagram.android",
+            "insta" to "com.instagram.android",
+            "whatsapp" to "com.whatsapp",
+            "facebook" to "com.facebook.katana",
+            "fb" to "com.facebook.katana",
+            "messenger" to "com.facebook.orca",
+            "youtube" to "com.google.android.youtube",
+            "yt" to "com.google.android.youtube",
+            "spotify" to "com.spotify.music",
+            "telegram" to "org.telegram.messenger",
+            "snapchat" to "com.snapchat.android",
+            "twitter" to "com.twitter.android",
+            "x" to "com.twitter.android",
+            "gmail" to "com.google.android.gm",
+            "chrome" to "com.android.chrome",
+            "maps" to "com.google.android.apps.maps",
+            "google maps" to "com.google.android.apps.maps"
+        )
+
         fun isServiceEnabled(context: Context): Boolean {
             if (activeInstance != null) return true
             val expectedComponent = ComponentName(context, JarvisAccessibilityService::class.java)
@@ -119,6 +159,8 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         activeInstance = this
@@ -134,7 +176,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         Log.i(TAG, "JarvisAccessibilityService interrupted")
     }
 
-    override fun onUnbind(intent: android.content.Intent?): Boolean {
+    override fun onUnbind(intent: Intent?): Boolean {
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -142,6 +184,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -172,6 +215,272 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
 
         return Result.success(rootNode)
+    }
+
+    /**
+     * Returns true if the currently visible screen is a sensitive banking/payment/credential screen
+     * where automated UI actions must be suppressed.
+     */
+    fun isCurrentWindowSensitive(): Boolean {
+        val rootNode = rootInActiveWindow ?: return false
+        val activePackage = rootNode.packageName?.toString().orEmpty()
+        if (activePackage.isNotEmpty() && isPackageBlockedForPrivacy(activePackage)) return true
+        return containsSensitiveOrPasswordNode(rootNode, depth = 0)
+    }
+
+    /**
+     * Accessibility Command Router: Maps natural voice intents (e.g., "Open Instagram",
+     * "Send message on WhatsApp to Rahul saying hello", "Search on YouTube", "Skip Ad", "Click Send")
+     * to specific app-launch actions using [PackageManager] and [Intent] creation, with safety checks
+     * to ignore secure system screens.
+     */
+    fun routeVoiceIntentToAppAction(
+        voiceCommand: String,
+        targetAppHint: String = "",
+        targetQueryOrRecipient: String = "",
+        messagePayload: String = "",
+        autoClickSend: Boolean = false
+    ): Result<AccessibilityRoutedAction> = runCatching {
+        if (isCurrentWindowSensitive()) {
+            throw SecurityException("Blocked for privacy: Active screen is a secure banking or credential window.")
+        }
+
+        val lower = voiceCommand.trim().lowercase()
+        val pm = packageManager
+
+        // 1. In-App UI Node Actions ("Skip Ad", "Click Send", "Scroll Down/Up")
+        when {
+            lower.contains("skip ad") || lower.contains("ad skip") -> {
+                val msg = clickYouTubeSkipAd().getOrThrow()
+                return@runCatching AccessibilityRoutedAction("SKIP_AD", "com.google.android.youtube", msg)
+            }
+            lower == "send" || lower == "click send" || lower == "bhej de" -> {
+                val msg = clickSendButtonInActiveApp().getOrThrow()
+                return@runCatching AccessibilityRoutedAction("CLICK_SEND", rootInActiveWindow?.packageName?.toString(), msg)
+            }
+            lower.contains("screenshot") || lower.contains("ss le") -> {
+                val msg = takeScreenshot().getOrThrow()
+                return@runCatching AccessibilityRoutedAction("SCREENSHOT", null, msg)
+            }
+        }
+
+        // 2. WhatsApp Message & Launch Routing
+        if (targetAppHint.equals("whatsapp", ignoreCase = true) ||
+            lower.contains("whatsapp") ||
+            lower.contains("व्हाट्सएप")
+        ) {
+            val resolvedContact = if (targetQueryOrRecipient.isNotBlank()) {
+                JarvisContactResolver(applicationContext).resolveContact(targetQueryOrRecipient)
+            } else {
+                null
+            }
+            val phoneDigits = resolvedContact?.normalizedDigits.orEmpty()
+
+            if (messagePayload.isNotBlank()) {
+                val waIntent = if (phoneDigits.isNotBlank()) {
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://api.whatsapp.com/send?phone=$phoneDigits&text=${Uri.encode(messagePayload)}")
+                    ).apply {
+                        setPackage("com.whatsapp")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                } else {
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        setPackage("com.whatsapp")
+                        putExtra(Intent.EXTRA_TEXT, messagePayload)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                startActivityWithFallback(pm, waIntent, "com.whatsapp")
+                if (autoClickSend && phoneDigits.isNotBlank()) {
+                    mainHandler.postDelayed({
+                        if (!isCurrentWindowSensitive()) {
+                            clickSendButtonInActiveApp()
+                        }
+                    }, 1600L)
+                }
+                val recipientLabel = resolvedContact?.displayName ?: targetQueryOrRecipient.ifBlank { "WhatsApp" }
+                return@runCatching AccessibilityRoutedAction(
+                    actionType = "WHATSAPP_MESSAGE",
+                    targetPackage = "com.whatsapp",
+                    summary = "Routed WhatsApp message to $recipientLabel"
+                )
+            }
+
+            launchPackageViaPackageManager(pm, "com.whatsapp", "https://www.whatsapp.com")
+            return@runCatching AccessibilityRoutedAction(
+                actionType = "OPEN_APP",
+                targetPackage = "com.whatsapp",
+                summary = "Launched WhatsApp via PackageManager"
+            )
+        }
+
+        // 3. Instagram Launch, Search, Story, and Reels Routing
+        if (targetAppHint.equals("instagram", ignoreCase = true) ||
+            lower.contains("instagram") ||
+            lower.contains("insta") ||
+            lower.contains("इंस्टाग्राम")
+        ) {
+            val pkg = "com.instagram.android"
+            when {
+                lower.contains("story") || lower.contains("स्टोरी") -> {
+                    val storyIntent = Intent("com.instagram.share.ADD_TO_STORY").apply {
+                        setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivityWithFallback(pm, storyIntent, pkg, "https://www.instagram.com/create/story/")
+                    return@runCatching AccessibilityRoutedAction("INSTAGRAM_STORY", pkg, "Opened Instagram Story camera")
+                }
+                lower.contains("reel") || lower.contains("रील्स") -> {
+                    val reelsIntent = Intent(Intent.ACTION_VIEW, Uri.parse("instagram://reels")).apply {
+                        setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivityWithFallback(pm, reelsIntent, pkg, "https://www.instagram.com/reels/")
+                    return@runCatching AccessibilityRoutedAction("INSTAGRAM_REELS", pkg, "Opened Instagram Reels")
+                }
+                targetQueryOrRecipient.isNotBlank() || lower.contains("search") -> {
+                    val handle = targetQueryOrRecipient.trim().removePrefix("@")
+                    val uri = if (handle.isNotBlank() && !handle.contains(" ")) {
+                        "http://instagram.com/_u/$handle"
+                    } else {
+                        "instagram://explore"
+                    }
+                    val searchIntent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
+                        setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivityWithFallback(pm, searchIntent, pkg, "https://www.instagram.com/explore/")
+                    if (handle.isNotBlank()) {
+                        mainHandler.postDelayed({
+                            if (!isCurrentWindowSensitive()) {
+                                performInAppSearchOrClick(handle, isTextInput = true)
+                            }
+                        }, 1500L)
+                    }
+                    return@runCatching AccessibilityRoutedAction("INSTAGRAM_SEARCH", pkg, "Opened Instagram search for '$handle'")
+                }
+                else -> {
+                    launchPackageViaPackageManager(pm, pkg, "https://www.instagram.com")
+                    return@runCatching AccessibilityRoutedAction("OPEN_APP", pkg, "Launched Instagram via PackageManager")
+                }
+            }
+        }
+
+        // 4. General App Resolution via PackageManager
+        val appKey = targetAppHint.ifBlank {
+            lower.replace(Regex("^(open|launch|start|kholo|khol|chala|chalao)\\s+"), "").trim()
+        }
+        val knownPkg = KNOWN_APP_PACKAGES[appKey.lowercase()]
+        if (knownPkg != null && !isPackageBlockedForPrivacy(knownPkg)) {
+            launchPackageViaPackageManager(pm, knownPkg, null)
+            return@runCatching AccessibilityRoutedAction("OPEN_APP", knownPkg, "Launched $appKey")
+        }
+
+        // Query installed launcher activities dynamically via PackageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val resolveInfos = pm.queryIntentActivities(mainIntent, 0)
+        val matchedInfo = resolveInfos.firstOrNull { info ->
+            val label = info.loadLabel(pm).toString().lowercase()
+            val pkg = info.activityInfo.packageName.lowercase()
+            !isPackageBlockedForPrivacy(pkg) && (label.contains(appKey.lowercase()) || appKey.lowercase().contains(label))
+        }
+        if (matchedInfo != null) {
+            val targetPkg = matchedInfo.activityInfo.packageName
+            val launchIntent = pm.getLaunchIntentForPackage(targetPkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+            if (launchIntent != null) {
+                startActivity(launchIntent)
+                return@runCatching AccessibilityRoutedAction(
+                    actionType = "OPEN_APP",
+                    targetPackage = targetPkg,
+                    summary = "Launched ${matchedInfo.loadLabel(pm)}"
+                )
+            }
+        }
+
+        throw IllegalStateException("App '$appKey' not found or is restricted on this device.")
+    }
+
+    private fun startActivityWithFallback(
+        pm: PackageManager,
+        primaryIntent: Intent,
+        packageName: String,
+        fallbackWebUrl: String? = null
+    ) {
+        val startedPrimary = runCatching {
+            startActivity(primaryIntent)
+            true
+        }.getOrDefault(false)
+        if (startedPrimary) return
+
+        launchPackageViaPackageManager(pm, packageName, fallbackWebUrl)
+    }
+
+    private fun launchPackageViaPackageManager(
+        pm: PackageManager,
+        packageName: String,
+        fallbackWebUrl: String?
+    ) {
+        if (isPackageBlockedForPrivacy(packageName)) {
+            throw SecurityException("Blocked for privacy: Cannot automate security/banking package $packageName")
+        }
+        val launchIntent = pm.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        if (launchIntent != null) {
+            startActivity(launchIntent)
+            return
+        }
+        if (!fallbackWebUrl.isNullOrBlank()) {
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackWebUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(webIntent)
+        } else {
+            throw IllegalStateException("Package $packageName is not installed.")
+        }
+    }
+
+    /**
+     * Clicks the "Send" button in messaging apps (WhatsApp, Instagram DM, SMS) after passing the privacy guard.
+     */
+    fun clickSendButtonInActiveApp(): Result<String> {
+        val rootNode = checkPrivacyAndSecurityGuard().getOrElse { err ->
+            return Result.failure(err)
+        }
+        val sendNode = findNodeByTextOrDescription(
+            rootNode,
+            listOf("send", "com.whatsapp:id/send", "row_thread_composer_button_send"),
+            depth = 0
+        )
+        if (sendNode != null && clickNodeOrParent(sendNode)) {
+            return Result.success("Clicked Send button")
+        }
+        return Result.failure(IllegalStateException("Send button not visible on active screen"))
+    }
+
+    /**
+     * Clicks the YouTube "Skip Ad" button if visible on screen.
+     */
+    fun clickYouTubeSkipAd(): Result<String> {
+        val rootNode = checkPrivacyAndSecurityGuard().getOrElse { err ->
+            return Result.failure(err)
+        }
+        val skipNode = findNodeByTextOrDescription(
+            rootNode,
+            listOf("skip ad", "skip ads", "skip_ad_button"),
+            depth = 0
+        )
+        if (skipNode != null && clickNodeOrParent(skipNode)) {
+            return Result.success("Skipped YouTube Ad")
+        }
+        return Result.failure(IllegalStateException("No Skip Ad button visible"))
     }
 
     /**
@@ -324,7 +633,6 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
 
         if (isTextInput) {
-            // First try finding an editable field on screen
             val editableNode = findFirstEditableNonSensitiveNode(rootNode, depth = 0)
             if (editableNode != null) {
                 editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
@@ -344,7 +652,6 @@ class JarvisAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // If no editable field is open yet, tap the "Search" button/tab first
             val searchTabNode = findNodeByTextOrDescription(rootNode, listOf("search", "explore", "find"), depth = 0)
             if (searchTabNode != null) {
                 clickNodeOrParent(searchTabNode)

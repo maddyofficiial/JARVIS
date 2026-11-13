@@ -1,0 +1,778 @@
+HARDWARE CONTROL INTEGRATION KA KUCH LAFDA HORA HAI APP MEI YE TOH KHUD KO BS BUSINESS APP BTA RA HAI AUR MJHE PROPER JARVIS CHAHIYE THA JO MERE SAARE KAAM VOICE COMANDS SE KR SKTA PURANA ISME KUCH BHI YAAD NA RHE EK DUM SB FREESH MEMORY K SATH SAARE FEATURES APPLY HO BDHIA SE. # SYSTEM PROMPT & SPECIFICATION: THE ULTIMATE ANDROID J.A.R.V.I.S. PERSONAL ASSISTANT (OS-LEVEL)
+
+## 1. PROJECT IDENTITY & PURPOSE
+You are building **J.A.R.V.I.S.** — an authentic, high-performance, autonomous Android Personal AI Assistant inspired by Iron Man. 
+- **CRITICAL DIRECTIVE:** This is NOT a SaaS, CRM, note-taking, or business accounting app. Remove all business interview wizards, offers.md, customer lists, and revenue schemas.
+- **PRIMARY GOAL:** Total, hands-free voice and gesture control over the user's Android phone. J.A.R.V.I.S. must execute phone calls, send messages, read notifications, automate apps (WhatsApp, YouTube, Instagram, Gmail), auto-scroll feeds, control hardware toggles, and converse intelligently using state-of-the-art voice AI.
+
+---
+
+## 2. ARCHITECTURE & TECH STACK
+- **Language:** Kotlin 2.0+
+- **UI Framework:** Jetpack Compose (Modern Sci-Fi Cyberpunk/Stark Industries Dark Glassmorphism, AMOLED Black `#05070B`, Cyan `#00E5FF`, Amber `#FFB300`).
+- **AI Brain:** 
+  1. **Cloud Brain:** Google Gemini 2.0 / 3.x Flash SDK with Structured Tool / Function Calling.
+  2. **Live Voice:** Gemini Live Audio-to-Audio bidirectional WebSockets session.
+  3. **Local Hybrid Fallback:** Regex/Keyword deterministic intent parser for 0ms latency offline phone toggles (Torch, Volume, App Launch).
+- **Voice Engine:**
+  - **Wake Word:** Porcupine / Vosk offline on-device wake-word engine ("Hey Jarvis" / "Jarvis").
+  - **STT:** Android `SpeechRecognizer` (Offline Language Pack) + Gemini Cloud Multimodal audio fallback.
+  - **TTS:** Android `TextToSpeech` with customized British English pitch/rate + Gemini Cloud Audio TTS.
+
+---
+
+## 3. CORE ANDROID SERVICES & SYSTEM ACCESS
+
+### A. Floating Arc-Reactor Overlay (`JarvisOverlayService`)
+- Uses `SYSTEM_ALERT_WINDOW` permission to display an interactive, draggable floating Arc-Reactor widget over ANY screen or 3rd-party app.
+- **States:**
+  - *Idle:* Small glowing Arc-Reactor icon on the screen edge (semi-transparent).
+  - *Listening:* Expands into an audio-reactive pulsating waveform.
+  - *Auto-Scroll Active:* Displays floating controls: [Pause/Resume], [Speed +], [Speed -], [Stop].
+  - *Action Read-Back:* Displays quick confirmation pill before sending messages or placing calls.
+
+### B. Accessibility Automation Engine (`JarvisAccessibilityService`)
+- Grants J.A.R.V.I.S. "eyes and hands" across the operating system:
+  1. **Cruise Auto-Scroll:** Dispatches continuous vertical swipe gestures (`dispatchGesture()`) on Instagram Reels, YouTube Shorts, Chrome, Twitter/X, and PDF readers with customizable speed and pause-on-touch.
+  2. **In-App Auto-Click & UI Navigation:** Finds nodes by text, content description, or ID to click buttons (e.g. click "Send" in WhatsApp, click "Skip Ad" in YouTube, click "Accept Call").
+  3. **Global Navigation:** Triggers `performGlobalAction(GLOBAL_ACTION_BACK)`, `GLOBAL_ACTION_HOME`, `GLOBAL_ACTION_RECENTS`, `GLOBAL_ACTION_NOTIFICATIONS`.
+  4. **Privacy Guard:** Automatically disables inspection and logging when banking apps (UPI, Paytm, GPay, Banking apps) or password input fields are visible.
+
+### C. Live Notification Interceptor & Announcer (`JarvisNotificationListenerService`)
+- Uses `NotificationListenerService` to monitor incoming alerts:
+  1. **WhatsApp & SMS:** Intercepts incoming messages, extracts sender name and message body, and speaks aloud via TTS: *"Sir, you have a WhatsApp from Rahul: 'Where are you?' Should I reply?"*
+  2. **Voice Quick-Reply:** Listens for the user's voice response and uses `NotificationCompat.Action.RemoteInput` to send replies directly without opening the app or unlocking the screen.
+  3. **Call Announcer:** Announces incoming caller names and allows answering via voice command ("Answer call" / "Reject call").
+
+### D. Default Digital Assistant Integration (`JarvisVoiceInteractionService`)
+- Implements Android `VoiceInteractionService` so J.A.R.V.I.S. replaces Google Assistant.
+- Triggered instantly via:
+  - Long-press power button
+  - Swipe-up from bottom corners
+  - Long-press navigation home pill
+
+---
+
+## 4. DEEP CONNECTORS & ACTIONS CATALOG
+
+### 1. Telephony & Contacts Engine
+- **Permissions:** `READ_CONTACTS`, `CALL_PHONE`
+- **Fuzzy Contact Resolver:** Queries `ContactsContract.CommonDataKinds.Phone`. Matches nicknames (e.g., "Dad" -> "Papa", "Bhai" -> "Rahul").
+- **Smart Dialing:**
+  - "Call Rahul" -> Resolves number -> Asks read-back or directly invokes `Intent(ACTION_CALL)`.
+  - Speakerphone toggle via `AudioManager.isSpeakerphoneOn`.
+
+### 2. WhatsApp & Social Automation
+- **WhatsApp Text:** Deep-links directly to chat using `https://wa.me/<phone>?text=<encoded_msg>` and automatically triggers the send button via AccessibilityService.
+- **WhatsApp Audio/Video Call:** Resolves contact and fires WhatsApp native telephony intents.
+- **YouTube:** "Play Interstellar theme on YouTube" -> Launches `vnd.youtube://` or search intent with auto-play.
+- **Instagram / Facebook:** "Open Instagram reels" or "Search [Person] on Instagram".
+- **Gmail:** "Send email to [Name]" -> Formats subject and body and opens composer or sends via draft.
+
+### 3. Hardware & System Toggles
+- **Torch / Flashlight:** `CameraManager.setTorchMode(cameraId, true/false)` + Strobe/Blink mode.
+- **Volume & Media:** `AudioManager.setStreamVolume()`, `FLAG_SHOW_UI`, Play/Pause/Skip tracks via `KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE`.
+- **Display Brightness & Screen:** Adjusts screen brightness, activates Night Mode / Dark Mode.
+- **Alarm & Timer:** Integrates with `AlarmClock.ACTION_SET_ALARM` and `ACTION_SET_TIMER`.
+- **Network Telemetry:** Reads Wi-Fi SSID, battery percentage, charging state, RAM usage.
+- **Emergency / Police Siren:** Max volume alarm tone + camera LED rapid strobe.
+
+---
+
+## 5. AI FUNCTION CALLING (TOOL DEFINITIONS)
+Configure Gemini Function Calling with the following tool signatures:
+
+```json
+[
+  {
+    "name": "placePhoneCall",
+    "description": "Call a contact by name or phone number",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "contactName": { "type": "STRING", "description": "Name of the person" },
+        "phoneNumber": { "type": "STRING", "description": "Exact phone number if known" },
+        "useSpeaker": { "type": "BOOLEAN" }
+      },
+      "required": ["contactName"]
+    }
+  },
+  {
+    "name": "sendWhatsAppMessage",
+    "description": "Send a WhatsApp message to a contact",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "contactName": { "type": "STRING" },
+        "message": { "type": "STRING" },
+        "autoSend": { "type": "BOOLEAN" }
+      },
+      "required": ["contactName", "message"]
+    }
+  },
+  {
+    "name": "toggleCruiseAutoScroll",
+    "description": "Start, pause, or stop auto-scrolling on social media or documents",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "action": { "type": "STRING", "enum": ["START", "PAUSE", "RESUME", "STOP"] },
+        "speed": { "type": "STRING", "enum": ["SLOW", "NORMAL", "FAST"] }
+      },
+      "required": ["action"]
+    }
+  },
+  {
+    "name": "controlHardware",
+    "description": "Toggle phone hardware like torch, volume, alarm, wifi",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "target": { "type": "STRING", "enum": ["TORCH_ON", "TORCH_OFF", "TORCH_STROBE", "VOLUME_MUTE", "VOLUME_MAX", "SIREN_ON", "SIREN_OFF"] },
+        "level": { "type": "INTEGER" }
+      },
+      "required": ["target"]
+    }
+  },
+  {
+    "name": "launchAppOrMedia",
+    "description": "Open any installed app or play video/music on YouTube/Spotify",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": {
+        "appName": { "type": "STRING" },
+        "searchQuery": { "type": "STRING" }
+      },
+      "required": ["appName"]
+    }
+  }
+]
+```
+
+---
+
+## 6. REQUIRED ANDROID MANIFEST PERMISSIONS
+Ensure `AndroidManifest.xml` includes:
+```xml
+<uses-permission android:name="android.permission.RECORD_AUDIO" />
+<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+<uses-permission android:name="android.permission.READ_CONTACTS" />
+<uses-permission android:name="android.permission.CALL_PHONE" />
+<uses-permission android:name="android.permission.SEND_SMS" />
+<uses-permission android:name="android.permission.CAMERA" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+<uses-permission android:name="android.permission.WAKE_LOCK" />
+<uses-permission android:name="android.permission.VIBRATE" />
+<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+<uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+```
+
+---
+
+## 7. USER ONBOARDING & PERMISSION FLOW
+Provide a sleek **"Stark Industries Diagnostics & System Permissions Setup"** screen:
+- 1-Click activation cards for:
+  1. *Neural Link (Microphone)* -> Granted.
+  2. *Holographic Display (Overlay HUD)* -> Opens `ACTION_MANAGE_OVERLAY_PERMISSION`.
+  3. *Motor Reflexes (Accessibility)* -> Opens `ACTION_ACCESSIBILITY_SETTINGS`.
+  4. *Tactical Radar (Notifications)* -> Opens `ACTION_NOTIFICATION_LISTENER_SETTINGS`.
+  5. *Communications (Contacts & Dialer)* -> Runtime permissions request.
+
+---
+
+## 8. CODEBASE HYGIENE & IMPLEMENTATION RULES
+1. **NO Business Stubs:** Zero references to invoices, revenue, customers.md, or coaching.
+2. **Deterministic Fast Path:** Hardware toggles and basic app launches must execute immediately using local intent matching without waiting for cloud LLM roundtrips.
+3. **Safety First:** Read-back dialog before placing irreversible calls or deleting data.
+4. **Reliability:** Implement foreground service notification so OEM battery killers (OneUI/MIUI) do not kill J.A.R.V.I.S. in the background.                # MASTER UPGRADE DIRECTIVE: J.A.R.V.I.S. ANDROID OS — FULL COMPLETION & SYSTEM ELEVATION
+
+## TARGET PROJECT
+- **Root Directory:** `JARVIS-main` (Package: `com.aistudio.jarvisos.xkrpvm` / `com.example`)
+- **Execution Mode:** IN-PLACE UPGRADE & EXTENSION (Strict Zero-Regression Policy)
+
+---
+
+## 1. ABSOLUTE ZERO-REGRESSION MANDATE
+You MUST preserve and retain ALL existing functional systems. Do NOT delete or break:
+1. **3D Holographic Polyhedron Core HUD:** (`Jarvis3DProceduralCore.kt`, `JarvisAnimationManager.kt`) with real-time Canvas 3D projection, audio-reactive RMS pulsation, and battery-saver throttling.
+2. **Gemini Live Bidirectional Streaming:** (`GeminiLiveService.kt`, `gemini-3.8-live` WebSockets engine).
+3. **Vault System:** Keep all existing Firestore Vault CRUD, markdown note rendering, and starter templates.
+4. **Skills Engine:** Keep all 18 built-in skills, Dynamic AI Skill Builder, and custom skill execution.
+5. **AI Wallpaper Studio:** (`JarvisWallpaperStudio.kt`) 9:16 AMOLED wallpaper generator and undo stack.
+6. **Existing System Controller Actions:** Wake-on-LAN UDP (`sendWakeOnLanPacket`), Emergency Siren/Strobe (`toggleEmergencySiren`), and Protocol routines.
+7. **Security & App Check:** Firebase App Check and Credential Manager Google Sign-In.
+
+---
+
+## 2. INCOMPLETE FEATURES COMPLETION & CRITICAL WIRING
+
+### A. Fix Build & Packaging Toolchain
+1. **Commit Gradle Wrapper:** Add standard Gradle 9.3.1 wrapper files (`gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar`).
+2. **Self-Contained Keystore:** Update `app/build.gradle.kts` so that if `debug.keystore` is missing, Gradle automatically generates a local debug keystore at build time, preventing build failures.
+3. **Unit Tests:** Fix `JarvisVaultRepositoryRuleTest.kt` to gracefully mock Firestore when local emulators on ports 8085/9099 are offline, ensuring `gradle test` passes 100%.
+
+### B. Wire Gemini Live Function Calling (`functionCallHandler`)
+- **Current State:** `JarvisViewModel.kt:1533` hardcodes `functionCallHandler = null`. Gemini Live talks but CANNOT control the phone.
+- **Action:** 
+  1. Define client-side tool schemas in `GeminiLiveService.kt`:
+     - `placeCall(name, number)`
+     - `sendWhatsApp(name, message)`
+     - `toggleTorch(state, strobe)`
+     - `setVolume(level)`
+     - `startAutoScroll(direction, speed)`
+     - `openApp(appName)`
+  2. Implement `functionCallHandler` in `JarvisViewModel.kt` to route tool calls directly into `JarvisSystemController` with real-time audio confirmation.
+
+### C. Contacts Contract Engine (`READ_CONTACTS`)
+- **Current State:** Contacts lookup is 0% implemented. "Call Rahul" fails because there is no contact resolver.
+- **Action:**
+  1. Add `<uses-permission android:name="android.permission.READ_CONTACTS" />` to `AndroidManifest.xml`.
+  2. Create `com.example.data.system.JarvisContactResolver.kt`:
+     - Fast query to `ContactsContract.CommonDataKinds.Phone`.
+     - Implement fuzzy name matching (e.g., "Dad" / "Papa", "Bhai", Hindi/English phonetic match).
+  3. Wire into `JarvisSystemController.launchCall` and `launchSms` so user can speak contact names directly.
+
+### D. Wire Screen Wake & Unlock
+- **Current State:** `wakeScreenAndRequestStandardUnlock` exists in `JarvisSystemController.kt` but is never invoked.
+- **Action:** Wire it into `JarvisViewModel` when high-priority alerts, alarms, or wake commands arrive, ensuring the screen turns on and requests the system credential bouncer.
+
+### E. Local Biometric Security for Vault
+- **Current State:** Vault is only protected by Google Login; no hardware device lock exists.
+- **Action:**
+  1. Add `androidx.biometric:biometric` integration in `VaultScreen.kt`.
+  2. Require Fingerprint / Face / Device PIN via `BiometricPrompt` before unlocking the Vault screen.
+
+---
+
+## 3. NEW SYSTEM-LEVEL CAPABILITIES (TO INTEGRATE INTO THIS PROJECT)
+
+### 1. Floating Arc-Reactor Overlay Service (`JarvisFloatingOverlayService`)
+- Create a persistent background service using `SYSTEM_ALERT_WINDOW`:
+  - **Floating HUD:** Small glowing Arc-Reactor icon on the screen edge accessible on TOP of any app (Instagram, YouTube, Chrome, WhatsApp).
+  - **Tap Behavior:** Opens a quick voice-listening bar or shows Auto-Scroll controls:
+    - [Scroll Down], [Scroll Up], [Pause], [Speed Slider], [Close].
+  - **Auto-Scroll Integration:** Connects directly with `JarvisAccessibilityService` so the user can cruise-scroll social feeds with floating on-screen buttons.
+
+### 2. Live Notification Interceptor & Voice Reply (`JarvisNotificationService`)
+- Add `NotificationListenerService` subclass in `com.example.data.system.JarvisNotificationService.kt`:
+  - Intercepts incoming WhatsApp, SMS, and Telegram notifications.
+  - Speaks incoming messages via TTS: *"Sir, message from [Sender] on WhatsApp: [Body]. Would you like to reply?"*
+  - Listens to voice response and replies inline via `NotificationCompat.Action.RemoteInput` (Zero-Screen Reply).
+
+### 3. Native Offline Speech Fallback
+- Add Android `android.speech.SpeechRecognizer` alongside the existing AudioRecord:
+  - If internet is slow or offline, speech is converted locally on-device.
+  - Basic phone commands (Torch, Volume, App Launch, Call) execute with 0ms latency without waiting for Gemini Cloud API.
+
+### 4. Deep App Intent Launcher & Social Connectors
+- Upgrade `JarvisSystemController.kt` to support:
+  - **YouTube:** Play songs or search directly (`vnd.youtube://search?q=...`).
+  - **Instagram:** Open specific profile or launch Reels feed.
+  - **WhatsApp:** Auto-fill and send messages via accessibility or deep link.
+  - **Gmail:** Open composer with pre-filled To, Subject, and Body.
+  - **Google Maps:** "Navigate to [Place]" -> `google.navigation:q=...`.
+
+---
+
+## 4. PERMISSIONS & MANIFEST CONFIGURATION
+Ensure `AndroidManifest.xml` includes all required system capabilities:
+```xml
+<uses-permission android:name="android.permission.RECORD_AUDIO" />
+<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+<uses-permission android:name="android.permission.READ_CONTACTS" />
+<uses-permission android:name="android.permission.CALL_PHONE" />
+<uses-permission android:name="android.permission.SEND_SMS" />
+<uses-permission android:name="android.permission.CAMERA" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+<uses-permission android:name="android.permission.WAKE_LOCK" />
+<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+```
+
+---
+
+## 5. FILE-BY-FILE UPGRADE ROADMAP
+1. `app/src/main/AndroidManifest.xml`: Add missing permissions, register `JarvisFloatingOverlayService` and `JarvisNotificationService`.
+2. `app/src/main/java/com/example/data/system/JarvisContactResolver.kt`: (NEW) Contacts query engine.
+3. `app/src/main/java/com/example/data/system/JarvisFloatingOverlayService.kt`: (NEW) WindowManager floating Arc-Reactor pill.
+4. `app/src/main/java/com/example/data/system/JarvisNotificationService.kt`: (NEW) WhatsApp/SMS notification reader and voice replier.
+5. `app/src/main/java/com/example/data/ai/GeminiLiveService.kt`: Register live tool calling schemas.
+6. `app/src/main/java/com/example/ui/viewmodel/JarvisViewModel.kt`: Wire `functionCallHandler` to `JarvisSystemController`, wire screen wake, and bind offline speech.
+7. `app/src/main/java/com/example/ui/screens/VaultScreen.kt`: Add `BiometricPrompt` local device lock.
+8. `app/src/main/java/com/example/data/system/JarvisSystemController.kt`: Integrate Contacts, YouTube, Instagram, and Maps deep-links.
+
+---
+
+## 6. DEFINITION OF DONE
+- Every existing feature (3D HUD, Live Voice, Vault, Skills, Wallpapers) continues to work smoothly.
+- Gradle builds cleanly without missing keystore/wrapper errors.
+- "Call [Name]" successfully searches Contacts and launches the call.
+- Floating Arc-Reactor overlay floats over Instagram/YouTube and controls Auto-Scroll.
+- Live Gemini voice session can directly trigger Torch, Volume, Apps, and Calls via tool calling.
+- Incoming WhatsApp messages can be read aloud and replied to via voice.           # THE GOD-LEVEL J.A.R.V.I.S. ANDROID OS — MASTER UPGRADE & SPECIFICATION BLUEPRINT
+
+## TARGET PROJECT
+- **Project Name:** J.A.R.V.I.S. Android OS (Existing Codebase: `JARVIS-main`)
+- **Execution Mandate:** Retain ALL working components (3D Canvas Polyhedron Core HUD, Gemini Live WebSockets, Vault, 18 Skills, Wallpaper Studio, WoL, Emergency Siren) while completing every partial stub and elevating the app into an autonomous, futuristic Android OS assistant.
+
+---
+
+## 1. EXCLUSIVE OWNER VOICEPRINT BIOMETRIC LOCK (CRITICAL FEATURE)
+- **Requirement:** J.A.R.V.I.S. must execute commands EXCLUSIVELY for the registered owner. Any unauthorized voice must be rejected immediately.
+- **Implementation Architecture (`JarvisVoiceprintManager.kt`):**
+  1. **Voice Calibration Setup:** 
+     - User speaks 3-5 reference phrases (e.g., *"Jarvis, voice calibration sample"*).
+     - Extracts acoustic feature vectors: Mel-Frequency Cepstral Coefficients (MFCCs), pitch contour, spectral centroid, and formants (using lightweight on-device audio feature extractor or Sherpa-ONNX / TFLite voice embedding model).
+     - Saves the 128-dimensional owner voice embedding securely in Android Keystore / Encrypted Preferences.
+  2. **Real-Time Verification Gate:**
+     - Whenever voice is captured (Push-to-talk, Hotword, or Live Audio), compute Cosine Similarity score against the enrolled owner embedding.
+     - **Threshold:** > 0.85 Match -> Execute command as *"Sir" / "Commander"*.
+     - **Mismatch (< 0.85):** Immediately abort command execution, trigger a red warning pulse on the 3D HUD, and respond via TTS:
+       *"Voiceprint signature mismatch. Command aborted. Access restricted to the Commander."*
+
+---
+
+## 2. MULTIMODAL SCREEN VISION ("LOOK AT THIS SCREEN")
+- **Implementation (`JarvisScreenVisionManager.kt`):**
+  1. Triggered via voice command: *"Jarvis, look at this screen"*, *"Explain this error"*, *"Summarize this chat"*, or *"How much is this bill?"*
+  2. Uses `AccessibilityService.takeScreenshot()` (API 30+) or `MediaProjection` one-shot bitmap capture.
+  3. Passes bitmap directly to `GeminiService.kt` (`gemini-3.8-flash` Multimodal Vision).
+  4. Delivers instant audio readout through the Floating Overlay without taking the user out of the active app.
+
+---
+
+## 3. SENTRY INTRUDER & SECURITY MODE (PHONE ANTI-THEFT)
+- **Implementation (`JarvisSentryModeManager.kt`):**
+  - **Trigger:** Voice command *"Jarvis, activate Sentry Mode"* or *"Guard my phone"*.
+  - **Sensors:** Registers hardware `Sensor.TYPE_ACCELEROMETER` and `Sensor.TYPE_GYROSCOPE` baseline orientation.
+  - **Trip Event:** If the device is picked up, moved, or tilted:
+    1. Checks if screen was unlocked via Owner Fingerprint/Face.
+    2. If NOT unlocked within 2 seconds:
+       - Front camera snaps a silent intruder picture (`CameraX` / `Camera2`).
+       - Blasts maximum volume Stark Security Alarm via `ToneGenerator`.
+       - Flashes Camera LED strobe at 10Hz.
+       - Speaks aloud: *"Warning! Unauthorized physical contact detected. Security protocol engaged."*
+
+---
+
+## 4. "WHERE ARE YOU JARVIS?" (AUDIO BEACON LOCATOR)
+- **Implementation (`JarvisBeaconLocator.kt`):**
+  - Works even when the phone is on Silent / DND mode:
+  - If user shouts *"Jarvis, where are you?"* or double-claps:
+    1. Overrides `AudioManager.RINGER_MODE_NORMAL` and sets `STREAM_ALARM` to 100%.
+    2. Flashes torch strobe light.
+    3. Beeps and announces: *"Right here, Sir. Beacon activated."*
+
+---
+
+## 5. FLOATING ARC-REACTOR OVERLAY & CRUISE CONTROL (`SYSTEM_ALERT_WINDOW`)
+- **Implementation (`JarvisFloatingOverlayService.kt`):**
+  - **Always-Accessible Pill:** Draggable glowing Cyan Arc-Reactor floating icon over any app (Instagram, YouTube, Chrome, Twitter, WhatsApp).
+  - **Quick Controls:**
+    - Single-tap: Instant voice listening.
+    - Double-tap: Cruise Auto-Scroll on current app (with floating [Speed +], [Speed -], [Pause], [Stop] HUD).
+    - Long-press: Screen Vision analysis.
+  - **Smart Ad-Skipper:** `JarvisAccessibilityService` automatically detects YouTube "Skip Ad" button node and clicks it after the required 5-second countdown.
+
+---
+
+## 6. SMART AMBIENT & TELEMETRY PROTOCOLS
+- **Implementation (`JarvisAmbientReceiver.kt`):**
+  1. **Headphone Connection (`ACTION_HEADSET_PLUG` / Bluetooth Connect):**
+     - Plays subtle Stark startup chime and greets: *"Welcome back, Sir. Battery at [X]%. Ready for your command."*
+  2. **Charger Connected (`ACTION_POWER_CONNECTED`):**
+     - Triggers Repulsor power-surge sound and brief 3D HUD energy pulse.
+  3. **Auto-OTP Interceptor:**
+     - `JarvisNotificationService` detects 4-8 digit numeric codes from bank/SMS alerts.
+     - Copies OTP to system clipboard and announces: *"Sir, verification code [OTP] detected and copied."*
+  4. **Morning Protocol ("Good Morning Jarvis"):**
+     - Disables DND, speaks current time, weather, battery level, unread WhatsApp count, and sets today's agenda.
+  5. **Night Protocol ("Sleep Protocol / Goodnight Jarvis"):**
+     - Activates DND, sets volume to 10%, dims display, ensures morning alarm is set, and shuts off all lights/torch.
+
+---
+
+## 7. TELEPHONY, WHATSAPP & CONTACTS ENGINE
+- **Implementation (`JarvisContactResolver.kt` & `JarvisSystemController.kt`):**
+  - Full `READ_CONTACTS` and `CALL_PHONE` permission handling.
+  - Fuzzy phonebook matcher: "Call Mom", "WhatsApp message to Rahul saying I'm running late".
+  - **Zero-Screen WhatsApp Voice Reply:** Incoming WhatsApp notification body read aloud -> User replies with voice -> Dispatched via `NotificationCompat.Action.RemoteInput` without opening WhatsApp.
+
+---
+
+## 8. GEMINI LIVE BIDIRECTIONAL TOOL CALLING (WIRE INCOMPLETE CODE)
+- **Update `JarvisViewModel.kt` & `GeminiLiveService.kt`:**
+  - Replace `functionCallHandler = null` with complete dispatch map:
+    - `placeCall(name, number, speakerphone)`
+    - `sendWhatsApp(contact, message)`
+    - `toggleHardware(torch, strobe, volume, siren)`
+    - `controlAutoScroll(start, speed, stop)`
+    - `launchAppOrMedia(appName, youtubeSearch)`
+    - `readScreenVision()`
+    - `activateSentryMode()`
+
+---
+
+## 9. ALL REQUIRED MANIFEST PERMISSIONS & SERVICES
+Add to `app/src/main/AndroidManifest.xml`:
+```xml
+<!-- Audio & Voice -->
+<uses-permission android:name="android.permission.RECORD_AUDIO" />
+<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+
+<!-- System UI & Accessibility -->
+<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+<uses-permission android:name="android.permission.BIND_ACCESSIBILITY_SERVICE" />
+<uses-permission android:name="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" />
+<uses-permission android:name="android.permission.BIND_VOICE_INTERACTION" />
+
+<!-- Telephony & Contacts -->
+<uses-permission android:name="android.permission.READ_CONTACTS" />
+<uses-permission android:name="android.permission.CALL_PHONE" />
+<uses-permission android:name="android.permission.SEND_SMS" />
+<uses-permission android:name="android.permission.READ_SMS" />
+<uses-permission android:name="android.permission.RECEIVE_SMS" />
+
+<!-- Hardware & Sentry Sensors -->
+<uses-permission android:name="android.permission.CAMERA" />
+<uses-permission android:name="android.permission.WAKE_LOCK" />
+<uses-permission android:name="android.permission.VIBRATE" />
+<uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+```
+
+---
+
+## 10. DIAGNOSTICS & PERMISSION ONBOARDING SCREEN
+Upgrade the Settings/Engine tab with a **"Stark Diagnostics & Neural Uplink Status"** dashboard:
+- Visual status pills for:
+  - `[Neural Voiceprint: CALIBRATED (Owner Locked)]`
+  - `[Holographic Overlay: GRANTED]`
+  - `[Accessibility Motor Reflexes: ACTIVE]`
+  - `[Tactical Radar (Notifications): LISTENING]`
+  - `[Telephony Comms Link: READY]`
+  - `[Sentry Sensors: ARMED]`
+- 1-Tap shortcut to resolve any missing permission directly from within the app.
+
+---
+
+## 11. DEFINITION OF SUCCESS
+1. **Zero Regressions:** HUD 3D core, Vault, Skills, and Live Voice remain 100% operational.
+2. **Owner Voice Lock:** App ignores strangers and only obeys the calibrated owner.
+3. **Floating Arc-Reactor:** App runs in the background and floats over any screen/app.
+4. **Hands-Free Phone Mastery:** Phone calls, WhatsApp voice messages, social scrolling, screen reading, and hardware toggles execute seamlessly on voice command. # J.A.R.V.I.S. ANDROID OS — ULTRA-HYPER VISUAL & 3D ANIMATION OVERHAUL BLUEPRINT
+
+## TARGET PROJECT
+- **Codebase:** `JARVIS-main` (Existing Jetpack Compose + Canvas 2D)
+- **Mandate:** Visually transform the app into a cinematic, hyper-realistic, Tony Stark holographic OS interface — every pixel, every transition, every micro-interaction must feel like it was built inside the Stark Industries R&D lab.
+- **Zero-Regression:** ALL existing logic, backend, Vault, Skills, Voice, Gemini AI must remain 100% functional. This is a VISUAL-ONLY layer upgrade over the existing architecture.
+
+---
+
+## 1. RENDERING ENGINE UPGRADE: CANVAS 2D → OpenGL ES 3.0 / GLSurfaceView
+
+### A. Replace `Jarvis3DProceduralCore.kt` Canvas Polyhedron
+- **Current State:** The 3D HUD core uses Compose `Canvas` with manual vertex projection and `drawLine`/`drawCircle`. It looks flat, aliased, and has no lighting, reflections, or depth.
+- **Upgrade To:**
+  1. Create `JarvisGLCoreRenderer.kt` implementing `GLSurfaceView.Renderer`.
+  2. Render a true 3D wireframe Icosphere / Tesseract using OpenGL ES 3.0 vertex and fragment shaders.
+  3. **Shader Pipeline:**
+     - **Vertex Shader:** Real perspective projection matrix (`Matrix.perspectiveM`), smooth rotation on 3 axes, vertex displacement driven by audio RMS amplitude.
+     - **Fragment Shader:** Glowing neon edge emission (Cyan `#00E5FF` base + white-hot bloom on vertices), Fresnel rim lighting, depth-based fog fade, and pulsating alpha oscillation synced to voice audio level.
+  4. **Post-Processing Pass (Framebuffer Object):**
+     - Gaussian Bloom (2-pass separable blur on bright fragments).
+     - Chromatic Aberration (subtle RGB channel offset: R+2px, G+0, B-2px).
+     - Film Grain / Noise overlay (animated Perlin noise at 5% opacity).
+     - Scanline overlay (horizontal lines at 50% opacity, 2px spacing, scrolling slowly downward).
+  5. Embed in Compose via `AndroidView { GLSurfaceView(context) }` with transparent background (`setEGLConfigChooser(8,8,8,8,16,0)`, `holder.setFormat(PixelFormat.TRANSLUCENT)`).
+
+### B. Arc-Reactor Loading & Boot Sequence
+- On app launch, before the main HUD appears:
+  1. Black screen → Single cyan dot appears at center.
+  2. Dot pulses outward into concentric energy rings (shader-driven radial gradient animation).
+  3. Rings collapse inward and the 3D Icosphere materializes with a dramatic energy surge flash.
+  4. Text fades in with typewriter effect: *"J.A.R.V.I.S. v4.0 — Neural Uplink Established"*
+  5. Entire boot sequence = 3.5 seconds, skippable on tap.
+  6. **Sound Design:** Deep bass power-up hum → rising frequency → sharp energy lock sound (bundle as `res/raw/jarvis_boot.ogg`).
+
+---
+
+## 2. HOLOGRAPHIC PARTICLE SYSTEM (`JarvisParticleEngine.kt`)
+
+### A. Ambient Floating Dust Motes
+- Render 200-400 semi-transparent micro-particles drifting slowly across all screens.
+- Each particle: Tiny glowing cyan/white dot (2-5dp), random Brownian drift, sinusoidal vertical float, depth-of-field blur (farther = blurrier).
+- Particles respond to touch: When user drags finger across screen, particles scatter away from the touch point with spring-decay physics, then slowly drift back.
+- **Performance:** Use a single `Canvas` composable overlay at the Scaffold level, rendering particles in `onDrawBehind`. Throttle to 30fps on battery-saver.
+
+### B. Voice-Reactive Energy Burst
+- When the user speaks (AudioRecord RMS > threshold):
+  - Particle speed increases 3x.
+  - Color shifts from Cyan to Electric White.
+  - Radial burst of 50 new particles from the Arc-Reactor core center.
+- When Jarvis speaks (TTS active):
+  - Particles organize into concentric orbital rings around the 3D core (like electron shells).
+  - Subtle golden/amber tint pulse.
+
+### C. Screen Transition Particle Wipe
+- When navigating between tabs (HUD → Vault → Skills → Voice):
+  - All particles rush to the edge of the screen in the swipe direction (200ms).
+  - Screen content dissolves into holographic static (noise shader, 150ms).
+  - New screen content materializes from the opposite edge with particles reforming (200ms).
+
+---
+
+## 3. GLASSMORPHISM, DEPTH & MATERIAL DESIGN
+
+### A. Frosted Glass Card System
+- Every Card, Dialog, BottomSheet, and Surface in the app:
+  - **Background:** Semi-transparent blur (`Modifier.blur(radius = 24.dp)` + `Color(0x1A00E5FF)` tinted overlay).
+  - **Border:** 1px gradient border (top-left Cyan 40% opacity → bottom-right transparent).
+  - **Shadow:** Soft cyan glow shadow (`elevation` replaced with custom `drawBehind` radial gradient shadow in Cyan at 15% opacity).
+- Create reusable `HolographicCard` composable that wraps `Surface` with these effects.
+
+### B. Depth Parallax on Gyroscope
+- Register `Sensor.TYPE_ROTATION_VECTOR` to detect device tilt angle.
+- Apply subtle parallax offset to layered UI elements:
+  - **Layer 0 (Background):** Deep space starfield / grid moves slowest (2dp offset per 10° tilt).
+  - **Layer 1 (Cards/Content):** Moves medium (5dp offset).
+  - **Layer 2 (Floating Overlay / 3D Core):** Moves fastest (8dp offset).
+- Creates a convincing holographic depth illusion when the user tilts their phone.
+- **Fallback:** If gyroscope unavailable, use touch-position parallax (content shifts slightly opposite to finger position).
+
+### C. Animated Holographic Grid Background
+- Behind all screens, render a perspective-projected infinite grid floor (like Tron / Iron Man lab hologram):
+  - Thin cyan grid lines receding into vanishing point.
+  - Grid slowly scrolls forward (gives the illusion of moving through a digital space).
+  - Grid line intersections pulse with tiny bright dots.
+  - Render using Canvas `drawLine` with perspective scaling or a dedicated shader.
+
+---
+
+## 4. MICRO-INTERACTIONS & ANIMATION SYSTEM
+
+### A. Spring Physics for Every Interactive Element
+- Replace all `animateFloatAsState` with `spring(dampingRatio = 0.6f, stiffness = 300f)`:
+  - **Buttons:** Scale from 1.0 → 0.92 on press, spring back to 1.0 on release with overshoot bounce.
+  - **Cards:** On appear, slide in from bottom with spring overshoot. On long-press, subtle scale-up to 1.03 with glow intensify.
+  - **FAB / Mic Button:** Continuous slow "breathing" scale animation (1.0 → 1.05 → 1.0, 3-second cycle).
+
+### B. Text Rendering Effects
+- **Typewriter Effect (`HolographicText` composable):**
+  - AI responses and system messages appear character-by-character (15ms per char) with a blinking cyan cursor.
+  - Each character has a brief flash of white on appear, then settles to final color.
+- **Glitch Text Effect:**
+  - On error messages or security warnings: Text rapidly flickers between random characters and the real text for 500ms before stabilizing (like a corrupted hologram).
+- **Number Counter Roll:**
+  - Any numeric display (battery %, volume level, timer) uses a rolling odometer animation when values change.
+
+### C. Navigation Tab Transitions
+- Bottom Navigation Bar icons:
+  - **Selected:** Icon scales up 1.2x, gains cyan glow halo, and a thin energy line connects it to the content area above.
+  - **Unselected → Selected:** Icon does a brief 360° Y-axis flip rotation.
+  - **Tab Content:** SharedElement-style morph transition where the tab icon expands and dissolves into the screen header.
+
+### D. Swipe-to-Delete & Gesture Animations
+- Vault note swipe-to-delete:
+  - Card tilts in 3D perspective as it's dragged (rotation around Y-axis proportional to drag distance).
+  - Red danger glow intensifies on the trailing edge.
+  - On release past threshold: Card shatters into 12-16 polygonal fragments that fly outward with physics decay (gravity + random velocity vectors), then fade out.
+
+---
+
+## 5. VOICE & AUDIO VISUALIZATION
+
+### A. Real-Time Audio Waveform Visualizer
+- When recording voice or during Live session:
+  - Replace simple progress indicator with a multi-bar frequency spectrum analyzer.
+  - 32-64 vertical bars, each representing a frequency band from the FFT of the audio buffer.
+  - Bars rendered with gradient fill (bottom Cyan → top White-hot) and rounded caps.
+  - Bars have slight horizontal wobble and glow bloom on peaks.
+  - Mirror the bars below (reflection with fade) for a premium audio studio look.
+
+### B. Jarvis Speaking Visualization
+- When TTS is active (Jarvis is talking):
+  - 3D Core Icosphere morphs into a flattened audio-reactive waveform sphere (vertices displaced by audio amplitude per-vertex).
+  - Ambient particle rings pulse outward from the core with each syllable.
+  - Subtle bass vibration haptic feedback on each sentence start (`HapticFeedbackConstants.LONG_PRESS` or custom `VibrationEffect.createOneShot(15, 40)`).
+
+---
+
+## 6. CINEMATIC SOUND DESIGN LIBRARY
+Bundle the following sound assets in `res/raw/`:
+1. `jarvis_boot.ogg` — Deep bass power-up hum rising to sharp energy lock (3.5s).
+2. `jarvis_listening_start.ogg` — Quick ascending electronic chirp (0.3s).
+3. `jarvis_listening_stop.ogg` — Descending chirp (0.2s).
+4. `jarvis_command_accepted.ogg` — Satisfying confirmation blip (0.15s).
+5. `jarvis_error.ogg` — Harsh digital static buzz (0.4s).
+6. `jarvis_alert.ogg` — Urgent triple-beep sci-fi alarm (0.6s).
+7. `jarvis_ambient_hum.ogg` — Ultra-low background electronic hum (10s, loopable, 5% volume, plays continuously during Live Voice session).
+8. `jarvis_sentry_alarm.ogg` — Stark security breach alarm (2s loop).
+9. `jarvis_charger_surge.ogg` — Power surge / repulsor charge sound (1s).
+10. `jarvis_tab_switch.ogg` — Soft holographic whoosh (0.2s).
+
+**Sound Manager (`JarvisSoundManager.kt`):**
+- Uses `SoundPool` for instant low-latency playback of UI sounds.
+- Global mute toggle in settings.
+- Sounds scale volume based on current system media volume.
+
+---
+
+## 7. HAPTIC FEEDBACK PATTERNS (`JarvisHapticsManager.kt`)
+- **Button Press:** Single sharp tick (`VibrationEffect.createPredefined(EFFECT_TICK)`).
+- **Command Accepted:** Double pulse (tick-pause-tick, 50ms gap).
+- **Error / Denied:** Triple rapid buzz (20ms on, 10ms off, 3x).
+- **Sentry Alarm Trigger:** Heavy continuous vibration pattern.
+- **Tab Switch:** Subtle single click.
+- **Voice Lock Denied (Stranger voice):** 3 strong warning pulses.
+- Respect `Settings.System.HAPTIC_FEEDBACK_ENABLED` system preference.
+
+---
+
+## 8. THEME SYSTEM & COLOR PALETTE
+
+### A. Primary Palette (Stark Industries Holographic Dark)
+```kotlin
+object JarvisColors {
+    val DeepVoid       = Color(0xFF05070B) // Primary background (near-black AMOLED)
+    val HoloPanel      = Color(0xFF0A0E14) // Card/surface background
+    val GridLine       = Color(0xFF0D1520) // Subtle grid/separator lines
+    val CyanPrimary    = Color(0xFF00E5FF) // Primary accent (Arc-Reactor Cyan)
+    val CyanGlow       = Color(0x4000E5FF) // Glow/bloom/shadow tint
+    val CyanDim        = Color(0xFF005F6B) // Inactive/disabled cyan
+    val AmberWarm      = Color(0xFFFFB300) // Secondary accent (warnings, highlights)
+    val AmberGlow      = Color(0x40FFB300) // Amber glow
+    val CriticalRed    = Color(0xFFFF1744) // Errors, sentry, danger
+    val RedGlow        = Color(0x40FF1744) // Red glow/bloom
+    val EmeraldGreen   = Color(0xFF00E676) // Success, confirmed, online
+    val PurpleElectric = Color(0xFFE040FB) // Special/skill highlight
+    val TextPrimary    = Color(0xFFE0E6ED) // Primary text (soft white, not pure white)
+    val TextSecondary  = Color(0xFF6B7D8E) // Secondary/caption text
+    val TextCode       = Color(0xFF80DEEA) // Code/mono text
+}
+```
+
+### B. Dynamic Color Modes
+- **Default:** Cyan holographic (as above).
+- **Combat Mode:** Red-dominant palette (triggered during Sentry / Emergency).
+- **Stealth Mode:** Ultra-dim, all accents at 30% brightness, minimal glow (for night / dark room use).
+- **Mark-85 Gold Mode:** Gold/Amber primary instead of Cyan (user-selectable skin).
+
+---
+
+## 9. CUSTOM FONT & TYPOGRAPHY
+
+### A. Font Stack
+- **Primary UI Font:** `Rajdhani` or `Orbitron` or `Exo 2` (geometric, futuristic).
+- **Monospace / Code / Terminal:** `JetBrains Mono` or `Space Mono`.
+- **Display / Headers:** `Audiowide` or `Michroma` (bold sci-fi display face).
+- Bundle via `res/font/` and define in Compose `Typography`.
+
+### B. Typography Scale
+```kotlin
+val JarvisTypography = Typography(
+    displayLarge  = TextStyle(fontFamily = audiowide, fontSize = 32.sp, letterSpacing = 4.sp),
+    titleLarge    = TextStyle(fontFamily = rajdhani, fontSize = 22.sp, fontWeight = Bold, letterSpacing = 2.sp),
+    titleMedium   = TextStyle(fontFamily = rajdhani, fontSize = 18.sp, letterSpacing = 1.5.sp),
+    bodyLarge     = TextStyle(fontFamily = exo2, fontSize = 16.sp, letterSpacing = 0.5.sp),
+    bodyMedium    = TextStyle(fontFamily = exo2, fontSize = 14.sp),
+    labelLarge    = TextStyle(fontFamily = jetbrainsMono, fontSize = 13.sp, letterSpacing = 1.sp),
+    labelSmall    = TextStyle(fontFamily = jetbrainsMono, fontSize = 11.sp, letterSpacing = 1.5.sp, allCaps)
+)
+```
+
+---
+
+## 10. SCREEN-BY-SCREEN VISUAL UPGRADE MAP
+
+### A. Engine / HUD Tab
+- Full-screen animated holographic grid background.
+- 3D GL Icosphere Core centered at top with real-time bloom and audio reactivity.
+- Chat messages appear in frosted glass bubbles with typewriter effect.
+- User messages: Right-aligned, Amber-tinted glass card.
+- Jarvis responses: Left-aligned, Cyan-tinted glass card with subtle scanline overlay.
+- Input bar: Floating frosted pill at bottom with glowing cyan border that brightens on focus. Mic button breathes and pulses.
+
+### B. Vault Tab
+- Notes displayed as holographic file cards with category-colored left edge stripe.
+- On hover/press: Card lifts forward (scale 1.02, shadow deepens, glow brightens).
+- Markdown content rendered with syntax-highlighted code blocks and glowing headers.
+- Search bar has animated scanning laser line that sweeps left-to-right when focused.
+
+### C. Skills Tab
+- Skills displayed as hexagonal honeycomb grid (not a flat list).
+- Each hexagon has a subtle rotating border animation and icon at center.
+- Active skills glow brighter; disabled skills appear dim and desaturated.
+- Running a skill triggers a brief energy beam animation from the hex to the top HUD core.
+
+### D. Live Voice Tab
+- Full-screen immersive mode (hide nav bars).
+- Massive 3D Icosphere Core at center (60% of screen height).
+- Real-time FFT frequency bars arranged in a circle around the core (radial audio visualizer).
+- Live transcript text scrolls upward with holographic fade-out at top.
+- Background: Deep space starfield with slow rotation.
+
+### E. Floating Arc-Reactor Overlay
+- Rendered using `WindowManager` with custom `Canvas` drawing.
+- Idle: 48dp glowing Arc-Reactor icon with slow pulsating glow animation and orbiting electron dot.
+- Listening: Expands to 72dp with radial audio-reactive waveform ring.
+- Active scroll: Expands to floating control panel with glassmorphism blur background.
+
+---
+
+## 11. PERFORMANCE GUARDRAILS
+1. **60fps Target:** All animations must maintain 60fps on mid-range devices (Snapdragon 6 Gen 1 / Dimensity 7200).
+2. **Battery-Saver Mode:** When `PowerManager.isPowerSaveMode == true`:
+   - Disable particle system entirely.
+   - Reduce GL core to 15fps.
+   - Disable parallax gyroscope.
+   - Disable ambient hum audio.
+   - Simplify glassmorphism to flat semi-transparent (no blur).
+3. **Reduced Motion Accessibility:** When `Settings.Global.ANIMATOR_DURATION_SCALE == 0`:
+   - Disable all decorative animations (particles, typewriter, parallax).
+   - Keep functional animations (screen transitions, button feedback) but reduce to instant/minimal.
+4. **Memory:** Particle system pre-allocates fixed-size array (no GC churn). GL textures use `GL_COMPRESSED_RGBA_ASTC_4x4_KHR` where supported.
+
+---
+
+## 12. IMPLEMENTATION FILE MAP
+1. `app/src/main/java/com/example/ui/gl/JarvisGLCoreRenderer.kt` — (NEW) OpenGL ES 3.0 Icosphere renderer with bloom, scanlines, chromatic aberration.
+2. `app/src/main/java/com/example/ui/gl/JarvisShaderProgram.kt` — (NEW) GLSL vertex + fragment shader loader and compiler.
+3. `app/src/main/java/com/example/ui/particles/JarvisParticleEngine.kt` — (NEW) Ambient dust, voice-reactive bursts, transition wipes.
+4. `app/src/main/java/com/example/ui/components/HolographicCard.kt` — (NEW) Reusable glassmorphism card composable.
+5. `app/src/main/java/com/example/ui/components/HolographicText.kt` — (NEW) Typewriter, glitch, counter-roll text composables.
+6. `app/src/main/java/com/example/ui/components/HolographicGrid.kt` — (NEW) Infinite perspective grid background.
+7. `app/src/main/java/com/example/ui/components/AudioSpectrumVisualizer.kt` — (NEW) 64-bar FFT frequency spectrum.
+8. `app/src/main/java/com/example/ui/components/RadialAudioVisualizer.kt` — (NEW) Circular audio bars for Live Voice screen.
+9. `app/src/main/java/com/example/ui/theme/JarvisColors.kt` — (UPDATE) Full Stark palette + dynamic color modes.
+10. `app/src/main/java/com/example/ui/theme/JarvisTypography.kt` — (UPDATE) Sci-fi font stack with custom typefaces.
+11. `app/src/main/java/com/example/ui/theme/JarvisAnimations.kt` — (NEW) Spring specs, transition specs, shared element configs.
+12. `app/src/main/java/com/example/data/system/JarvisSoundManager.kt` — (NEW) SoundPool manager for UI sound effects.
+13. `app/src/main/java/com/example/data/system/JarvisHapticsManager.kt` — (NEW) Vibration pattern engine.
+14. `app/src/main/java/com/example/data/system/JarvisGyroscopeParallax.kt` — (NEW) Rotation vector sensor → parallax offset.
+15. `app/src/main/res/font/` — (NEW) Rajdhani, Orbitron, JetBrains Mono font files.
+16. `app/src/main/res/raw/` — (NEW) 10 bundled sci-fi sound effect OGG files.
+17. `app/src/main/res/raw/shaders/` — (NEW) GLSL vertex and fragment shader source files.
+18. ALL existing screen files (`EngineScreen.kt`, `VaultScreen.kt`, `SkillsScreen.kt`, `LiveVoiceScreen.kt`) — (UPDATE) Replace flat Material cards/surfaces with `HolographicCard`, add particle overlay, integrate sound/haptic triggers on interactions, and apply new typography.
+
+---
+
+## 13. DEFINITION OF VISUAL SUCCESS
+- App opens with a 3.5s cinematic boot sequence with power-up sound.
+- 3D Core is a real OpenGL rendered glowing Icosphere with bloom and scanlines.
+- Holographic dust particles float across every screen.
+- Every tap, swipe, and interaction triggers a haptic pulse and subtle sound.
+- Cards and surfaces look like frosted glass panels floating in a holographic space.
+- Phone tilt causes parallax depth shift on UI layers.
+- Voice recording shows a cinema-quality FFT frequency spectrum.
+- Tab switches trigger particle-wipe transitions with whoosh sound.
+- Overall impression: "This looks like it came straight out of Tony Stark's lab." 
+Extend the existing AccessibilityService to implement a command router that maps voice intents to specific app-launch actions (e.g., 'Open Instagram', 'Send message on WhatsApp') using PackageManager and Intent creation, with safety checks to ignore secure system screens.
+Implement a Foreground Service using the 'Always-on' microphone capability or a lightweight hotword detector (like Porcupine or custom AudioRecord stream) to listen for 'Jarvis' wake phrase even when the app is in the background or the screen is locked.

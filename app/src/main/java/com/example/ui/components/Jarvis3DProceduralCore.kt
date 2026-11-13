@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.ui.gl.JarvisOpenGLCoreView
 import com.example.ui.theme.JarvisAmber
 import com.example.ui.theme.JarvisCyan
 import com.example.ui.theme.JarvisEmerald
@@ -148,6 +149,14 @@ fun Jarvis3DFuturisticLogo(
             .testTag("jarvis_3d_futuristic_logo"),
         contentAlignment = Alignment.Center
     ) {
+        if (isLifecycleStarted) {
+            JarvisOpenGLCoreView(
+                coreState = coreState,
+                audioLevel = currentAudioLevel,
+                isPowerSaveThrottled = animationManager.isBatterySaverActive,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Canvas(modifier = Modifier.fillMaxSize()) {
             animationManager.drawProceduralHud(this)
         }
@@ -259,6 +268,14 @@ fun Jarvis3DProceduralCore(
                         .testTag("jarvis_3d_core_canvas"),
                     contentAlignment = Alignment.Center
                 ) {
+                    if (isLifecycleStarted && visualEffectsMode != VisualEffectsMode.BATTERY_SAVER) {
+                        JarvisOpenGLCoreView(
+                            coreState = coreState,
+                            audioLevel = currentAudioLevel,
+                            isPowerSaveThrottled = animationManager.isBatterySaverActive,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
                     Canvas(modifier = Modifier.matchParentSize()) {
                         animationManager.drawProceduralHud(this)
                     }

@@ -593,14 +593,14 @@ private fun QuickLaunchGridCard(
             Spacer(modifier = Modifier.height(8.dp))
 
             val starterCommands = listOf(
-                "Open WhatsApp" to "Launch WhatsApp",
+                "Open WhatsApp" to "Launch WhatsApp / Send Msg",
                 "Open Instagram and search" to "Instagram Search / Story / Reels",
-                "Open Facebook story" to "Facebook Story / Feed",
+                "Activate Sentry Mode" to "Anti-Theft Motion Sentry",
+                "Where are you Jarvis" to "100% Audio & Strobe Beacon",
+                "Floating overlay" to "System-Wide Arc-Reactor HUD",
                 "Take screenshot" to "Capture System Screenshot",
-                "Create new note" to "Voice Note in Vault",
-                "Search vault offers" to "Search Vault by Keyword",
-                "/wallpaper Arc Reactor Cyan AMOLED HUD" to "Apply Arc Reactor Wallpaper",
-                "/protocol Work Mode" to "Engage Work Mode Protocol"
+                "Reset memory" to "Purge Legacy Notes · Fresh OS",
+                "/wallpaper Arc Reactor Cyan AMOLED HUD" to "Apply Arc Reactor Wallpaper"
             )
 
             starterCommands.forEach { (cmd, label) ->

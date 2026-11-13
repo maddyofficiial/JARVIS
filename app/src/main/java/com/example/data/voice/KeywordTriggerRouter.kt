@@ -43,6 +43,14 @@ sealed interface KeywordTriggerAction {
     data object ClearVaultSearch : KeywordTriggerAction
     data object GenerateExecutiveBrief : KeywordTriggerAction
     data class ToggleTorch(val enable: Boolean) : KeywordTriggerAction
+    data class ToggleSentryMode(val enable: Boolean) : KeywordTriggerAction
+    data object TriggerWhereAreYouBeacon : KeywordTriggerAction
+    data object ToggleFloatingOverlay : KeywordTriggerAction
+    data object ResetToFreshOsMemory : KeywordTriggerAction
+    data class ReplyToNotification(
+        val replyText: String,
+        val senderQuery: String = ""
+    ) : KeywordTriggerAction
     data class RunProtocol(val protocolName: String) : KeywordTriggerAction
     data class TriggerSkill(val command: String) : KeywordTriggerAction
 }
@@ -133,6 +141,35 @@ object KeywordTriggerRouter {
         if (lower.contains("always on wake") || lower.contains("background wake")) {
             val enable = !lower.contains("off") && !lower.contains("band")
             return KeywordTriggerAction.ToggleAlwaysOnWake(enable)
+        }
+
+        // 5b. Sentry Mode, Audio Beacon, Floating Overlay HUD, Notification Reply & Fresh Memory Reset
+        if (lower.contains("sentry mode") || lower.contains("guard my phone") || lower.contains("anti theft") || lower.contains("phone guard")) {
+            val enable = !lower.contains("off") && !lower.contains("band") && !lower.contains("disarm")
+            return KeywordTriggerAction.ToggleSentryMode(enable)
+        }
+        if (lower.contains("where are you") || lower.contains("kahan ho") || lower.contains("phone kahan hai") || lower.contains("find my phone") || lower == "beacon") {
+            return KeywordTriggerAction.TriggerWhereAreYouBeacon
+        }
+        if (lower.contains("floating overlay") || lower.contains("arc reactor overlay") || lower.contains("overlay hud") || lower.contains("floating hud")) {
+            return KeywordTriggerAction.ToggleFloatingOverlay
+        }
+        if (lower.contains("reset memory") || lower.contains("fresh memory") || lower.contains("purana sab bhool") || lower.contains("clear business notes")) {
+            return KeywordTriggerAction.ResetToFreshOsMemory
+        }
+        if (lower.startsWith("reply ") || lower.startsWith("reply to ") || lower.contains("ko reply kr") || lower.contains("ko reply karo")) {
+            val replyBody = cleaned
+                .replaceFirst(Regex("(?i)^(reply to message|reply to whatsapp|reply to|reply)\\s*[:,-]?\\s*"), "")
+                .trim()
+            if (replyBody.isNotBlank()) {
+                return KeywordTriggerAction.ReplyToNotification(replyText = replyBody)
+            }
+        }
+        if (lower.contains("skip ad") || lower == "skip") {
+            return KeywordTriggerAction.OpenAppOrDeepAction(appName = "youtube", subAction = "SKIP_AD")
+        }
+        if (lower == "click send" || lower == "tap send" || lower == "send button daba") {
+            return KeywordTriggerAction.OpenAppOrDeepAction(appName = "whatsapp", subAction = "CLICK_SEND")
         }
 
         // 6. INSTAGRAM Deep Actions (Open, Search, Story, Reels, DM/Msg)
@@ -374,9 +411,44 @@ object KeywordTriggerRouter {
         if (lower.contains("story") || lower.contains("status")) {
             return KeywordTriggerAction.OpenAppOrDeepAction(appName = "whatsapp", subAction = "STORY")
         }
-        if (lower.contains("msg") || lower.contains("message") || lower.contains("bhej") || lower.contains("send")) {
-            val payload = cleaned
-                .replace(Regex("(?i)(ek kaam kr|tu|bhai|whatsapp|whats app|khol k|khol|open|pr|par|pe|msg|message|bhej|bhejo|send|karo|kr|de)"), " ")
+        if (lower.contains("msg") || lower.contains("message") || lower.contains("bhej") || lower.contains("send") || lower.contains("bol")) {
+            val stripped = cleaned
+                .replace(Regex("(?i)(ek kaam kr|tu|bhai|whatsapp|whats app|khol k|khol ke|khol|open|pr|par|pe|mein|on)"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+
+            // Try to split recipient and message body (e.g., "Rahul ko msg kar ki main aa raha hu" or "to Mom saying I reached")
+            val sayingMatch = Regex("(?i)^(?:send\\s+message\\s+to|message\\s+to|msg\\s+to|to)?\\s*([a-zA-Z0-9+\\s]{2,25}?)\\s+(?:saying|that|ki|bol ki|likh ki|msg kr|message kar|msg kar|bhej)\\s+(.+)$")
+                .find(stripped)
+            if (sayingMatch != null) {
+                val recipient = sayingMatch.groupValues[1]
+                    .replace(Regex("(?i)\\b(ko|to|for|msg|message|send)\\b"), " ")
+                    .trim()
+                val body = sayingMatch.groupValues[2].trim()
+                return KeywordTriggerAction.OpenAppOrDeepAction(
+                    appName = "whatsapp",
+                    subAction = "MESSAGE",
+                    queryOrTarget = recipient.ifBlank { body },
+                    messageText = body
+                )
+            }
+
+            val koMatch = Regex("(?i)^([a-zA-Z0-9+]{2,20})\\s+ko\\s+(.+)$").find(stripped)
+            if (koMatch != null) {
+                val recipient = koMatch.groupValues[1].trim()
+                val body = koMatch.groupValues[2]
+                    .replace(Regex("(?i)^(msg|message|bhej|bhejo|send|karo|kr|de|ki)\\s*"), "")
+                    .trim()
+                return KeywordTriggerAction.OpenAppOrDeepAction(
+                    appName = "whatsapp",
+                    subAction = "MESSAGE",
+                    queryOrTarget = recipient,
+                    messageText = body
+                )
+            }
+
+            val payload = stripped
+                .replace(Regex("(?i)\\b(msg|message|bhej|bhejo|send|karo|kr|de)\\b"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
             return KeywordTriggerAction.OpenAppOrDeepAction(

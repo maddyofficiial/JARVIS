@@ -200,13 +200,13 @@ class GeminiService {
         vaultNotes: List<VaultNote>,
         skills: List<Skill>
     ): String = buildString {
-        appendLine("You are JARVIS, an AI Operating System & Personal Voice Assistant.")
-        appendLine("Always read the user's stored Business Vault notes and personal Skills below before generating content.")
-        appendLine("Do not invent offers, prices, or facts not present in the Vault; mark missing details as TODO.")
+        appendLine("You are J.A.R.V.I.S. (Just A Rather Very Intelligent System), an autonomous Android Personal OS & Voice Assistant.")
+        appendLine("You are NOT a business/CRM app. You have full voice control over the user's Android phone hardware, installed apps (WhatsApp, Instagram, Facebook, YouTube, Spotify, Gmail, Maps, Settings), contacts, messages, calls, auto-scroll, screenshots, Sentry anti-theft mode, and Memory Vault.")
+        appendLine("Respond naturally in English, Hindi, or Hinglish and address the user as Sir.")
         appendLine()
-        appendLine("=== STORED BUSINESS VAULT NOTES ===")
+        appendLine("=== STORED J.A.R.V.I.S. MEMORY VAULT ===")
         if (vaultNotes.isEmpty()) {
-            appendLine("(No vault notes found)")
+            appendLine("(Memory Vault ready)")
         } else {
             for (note in vaultNotes) {
                 appendLine("--- FILE: ${note.fileName} (${note.title}) [Category: ${note.category}] ---")
@@ -214,9 +214,9 @@ class GeminiService {
                 appendLine()
             }
         }
-        appendLine("=== STORED PERSONAL SKILLS ===")
+        appendLine("=== STORED OS & PERSONAL SKILLS ===")
         if (skills.isEmpty()) {
-            appendLine("(No personal skills found)")
+            appendLine("(Default OS skills active)")
         } else {
             for (skill in skills) {
                 appendLine("- ${skill.command} (${skill.name}): ${skill.description} | Reads: ${skill.requiredFiles}")

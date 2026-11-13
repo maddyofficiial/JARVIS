@@ -204,6 +204,16 @@ class JarvisViewModel(
     init {
         refreshHardwareTelemetry()
         syncVoiceBiometricState()
+        // Auto-start Always-On 'Jarvis' Wake Service if RECORD_AUDIO permission is already granted
+        val ctx = appContext
+        if (ctx != null &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx,
+                android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { JarvisWakeForegroundService.startService(ctx) }
+        }
         viewModelScope.launch {
             repository.ensureStarterFoundationSeeded()
                 .onFailure { e ->
@@ -629,6 +639,37 @@ class JarvisViewModel(
                 speakMessageWithTts(msg)
             }
 
+            is KeywordTriggerAction.ToggleSentryMode -> {
+                toggleSentryMode()
+            }
+
+            is KeywordTriggerAction.TriggerWhereAreYouBeacon -> {
+                triggerWhereAreYouBeacon()
+            }
+
+            is KeywordTriggerAction.ToggleFloatingOverlay -> {
+                toggleFloatingOverlayHud()
+            }
+
+            is KeywordTriggerAction.ResetToFreshOsMemory -> {
+                resetToFreshOsMemory()
+            }
+
+            is KeywordTriggerAction.ReplyToNotification -> {
+                val msg = systemController?.replyToLatestNotification(
+                    replyText = matched.replyText,
+                    senderQuery = matched.senderQuery
+                )?.getOrElse { it.message ?: "Reply failed" } ?: "Notification service unavailable"
+                _uiState.update {
+                    it.copy(
+                        lastKeywordTriggerLabel = "Reply: $msg",
+                        statusBanner = msg,
+                        canUndoDelete = false
+                    )
+                }
+                speakMessageWithTts(msg)
+            }
+
             is KeywordTriggerAction.RunProtocol -> {
                 runSystemProtocol(matched.protocolName)
                 speakMessageWithTts("Running ${matched.protocolName}.")
@@ -640,6 +681,71 @@ class JarvisViewModel(
             }
         }
         return true
+    }
+
+    // --- OS-LEVEL SENTRY MODE, AUDIO BEACON, FLOATING OVERLAY HUD & MEMORY RESET ---
+
+    fun toggleSentryMode() {
+        val controller = systemController ?: return
+        val msg = controller.toggleSentryMode(viewModelScope).getOrElse { it.message ?: "Sentry mode failed" }
+        refreshHardwareTelemetry()
+        _uiState.update {
+            it.copy(
+                lastKeywordTriggerLabel = "Security: $msg",
+                statusBanner = msg,
+                canUndoDelete = false
+            )
+        }
+        speakMessageWithTts(msg)
+    }
+
+    fun triggerWhereAreYouBeacon() {
+        val controller = systemController ?: return
+        val msg = controller.triggerWhereAreYouBeacon(viewModelScope) { spoken ->
+            speakMessageWithTts(spoken)
+        }.getOrElse { it.message ?: "Beacon failed" }
+        refreshHardwareTelemetry()
+        _uiState.update {
+            it.copy(
+                lastKeywordTriggerLabel = "Beacon: $msg",
+                statusBanner = msg,
+                canUndoDelete = false
+            )
+        }
+    }
+
+    fun toggleFloatingOverlayHud() {
+        val controller = systemController ?: return
+        val msg = controller.toggleFloatingOverlay().getOrElse { it.message ?: "Overlay unavailable" }
+        refreshHardwareTelemetry()
+        _uiState.update {
+            it.copy(
+                lastKeywordTriggerLabel = "Overlay: $msg",
+                statusBanner = msg,
+                canUndoDelete = false
+            )
+        }
+        speakMessageWithTts(msg)
+    }
+
+    fun resetToFreshOsMemory() {
+        viewModelScope.launch {
+            repository.resetToFreshJarvisOsMemory()
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            statusBanner = "All legacy notes purged · Fresh J.A.R.V.I.S. OS memory initialized",
+                            canUndoDelete = false
+                        )
+                    }
+                    speakMessageWithTts("All legacy notes purged. Fresh Jarvis Operating System memory initialized.")
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorBanner = err.localizedMessage ?: "Failed to reset memory")
+                    }
+                }
+        }
     }
 
     // --- CONFIRMATION & READ-BACK GATE FOR EXTERNAL / DESTRUCTIVE ACTIONS ---
@@ -1951,7 +2057,7 @@ class JarvisViewModel(
                             val outText = outputTranscript?.text.orEmpty().trim()
                             if (inText.isNotEmpty()) {
                                 appendLiveTranscript("YOU", inText)
-                                // Also execute phone actions (open Instagram, WhatsApp, Screenshot, Stop) during Live Voice
+                                // Execute phone actions (open Instagram, WhatsApp, Sentry, Beacon, Screenshot, Stop) during Live Voice
                                 executeKeywordTrigger(inText)
                             }
                             if (outText.isNotEmpty()) {

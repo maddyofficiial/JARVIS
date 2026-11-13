@@ -63,16 +63,23 @@ data class SystemHardwareTelemetry(
     val isSirenActive: Boolean = false,
     val isCruiseScrollActive: Boolean = false,
     val isAccessibilityEnabled: Boolean = false,
+    val isOverlayPermissionGranted: Boolean = false,
+    val isOverlayActive: Boolean = false,
+    val isNotificationListenerEnabled: Boolean = false,
+    val isSentryArmed: Boolean = false,
     val activeProtocol: String? = null
 )
 
 /**
  * Validated Android system action adapter, Universal App/Social Deep-Link Connector,
- * and 18-Skill executor following the J.A.R.V.I.S. Blueprint + Gap Analysis Addendum.
+ * Contact Resolver, Sentry/Beacon Controller, Floating Overlay Manager, and 18-Skill executor.
  */
 class JarvisSystemController(
     private val context: Context,
-    val wallpaperStudio: JarvisWallpaperStudio = JarvisWallpaperStudio(context)
+    val wallpaperStudio: JarvisWallpaperStudio = JarvisWallpaperStudio(context),
+    val contactResolver: JarvisContactResolver = JarvisContactResolver(context),
+    val sentryAndBeaconManager: JarvisSentryAndBeaconManager = JarvisSentryAndBeaconManager(context),
+    val soundAndHaptics: JarvisSoundAndHapticsManager = JarvisSoundAndHapticsManager(context)
 ) {
     private var torchEnabled = false
     private var sirenJob: Job? = null
@@ -129,21 +136,26 @@ class JarvisSystemController(
             isHeadsetConnected = isHeadphonesConnected(),
             isTorchOn = torchEnabled,
             mediaVolumePercent = volPct,
-            isSirenActive = sirenJob?.isActive == true,
+            isSirenActive = sirenJob?.isActive == true || sentryAndBeaconManager.isSentryAlarmTripped,
             isCruiseScrollActive = cruiseScrollJob?.isActive == true,
             isAccessibilityEnabled = JarvisAccessibilityService.isServiceEnabled(context),
+            isOverlayPermissionGranted = JarvisFloatingOverlayService.canDrawOverlays(context),
+            isOverlayActive = JarvisFloatingOverlayService.isOverlayRunning,
+            isNotificationListenerEnabled = JarvisNotificationService.isNotificationAccessEnabled(context),
+            isSentryArmed = sentryAndBeaconManager.isSentryArmed,
             activeProtocol = activeProtocolName
         )
     }
 
     /**
-     * Universal Stop Interrupt: stops Siren, Torch strobe, and Cruise Auto-Scroll immediately.
+     * Universal Stop Interrupt: stops Siren, Sentry Alarm, Audio Beacon, Torch strobe, and Cruise Auto-Scroll immediately.
      */
     fun stopAllSystemJobs() {
         sirenJob?.cancel()
         sirenJob = null
         cruiseScrollJob?.cancel()
         cruiseScrollJob = null
+        sentryAndBeaconManager.disarmSentryMode()
         runCatching { toggleTorch(false) }
     }
 
@@ -258,6 +270,18 @@ class JarvisSystemController(
         val cleanQuery = queryOrTarget.trim()
         val cleanMsg = messageText.trim()
 
+        // 0. If Accessibility Command Router is active and command is an in-app UI action (Click Send, Skip Ad, Screenshot), route directly
+        val accessService = JarvisAccessibilityService.activeInstance
+        if (accessService != null && (actionUpper == "CLICK_SEND" || actionUpper == "SKIP_AD" || lowerApp.contains("skip ad") || lowerApp.contains("click send"))) {
+            return accessService.routeVoiceIntentToAppAction(
+                voiceCommand = if (actionUpper == "SKIP_AD") "skip ad" else if (actionUpper == "CLICK_SEND") "click send" else appNameOrRawCommand,
+                targetAppHint = appNameOrRawCommand,
+                targetQueryOrRecipient = cleanQuery,
+                messagePayload = cleanMsg,
+                autoClickSend = actionUpper == "CLICK_SEND"
+            ).map { it.summary }
+        }
+
         // 1. INSTAGRAM CONNECTOR (Open, Search, Story, Reels, DM)
         if (lowerApp.contains("insta")) {
             val igPkg = "com.instagram.android"
@@ -349,15 +373,32 @@ class JarvisSystemController(
                     return@runCatching "Opened WhatsApp Status / Story tab"
                 }
                 "MESSAGE", "SEND" -> {
-                    val digits = cleanQuery.filter { it.isDigit() || it == '+' }
+                    // Resolve spoken contact name (e.g., "Rahul", "Papa", "Mummy") via JarvisContactResolver if not digits
+                    val resolvedContact = if (cleanQuery.any { it.isLetter() }) {
+                        contactResolver.resolveContact(cleanQuery)
+                    } else {
+                        null
+                    }
+                    val digits = (resolvedContact?.normalizedDigits ?: cleanQuery).filter { it.isDigit() || it == '+' }
+                    val contactLabel = resolvedContact?.displayName ?: cleanQuery
                     val textToUse = cleanMsg.ifBlank { cleanQuery }
                     if (digits.length >= 7) {
-                        val waUri = Uri.parse("https://wa.me/$digits?text=${Uri.encode(cleanMsg)}")
+                        val waNumber = digits.removePrefix("+")
+                        val waUri = Uri.parse("https://wa.me/$waNumber?text=${Uri.encode(cleanMsg)}")
                         val waIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
+                            setPackage(waPkg)
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        context.startActivity(waIntent)
-                        return@runCatching "Opened WhatsApp chat for $digits"
+                        if (!tryStartIntent(waIntent)) {
+                            val browserWa = Intent(Intent.ACTION_VIEW, waUri).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(browserWa)
+                        }
+                        if (cleanMsg.isNotBlank()) {
+                            scheduleAccessibilityInAppAssist(scope, "Send", isSearch = false)
+                        }
+                        return@runCatching "Opened WhatsApp chat for $contactLabel ($digits)"
                     } else if (textToUse.isNotBlank()) {
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -735,32 +776,48 @@ class JarvisSystemController(
     }
 
     /**
-     * S06: Telecom Call Dialer + Speakerphone routing
+     * S06: Telecom Call Dialer + Speakerphone routing + Spoken Contact Name Resolution
      */
     fun placeCallOrOpenDialer(phoneOrQuery: String, speakerphone: Boolean = true): Result<String> = runCatching {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         @Suppress("DEPRECATION")
         audioManager?.isSpeakerphoneOn = speakerphone
 
-        val sanitized = phoneOrQuery.filter { it.isDigit() || it == '+' }
+        val resolvedContact = if (phoneOrQuery.any { it.isLetter() }) {
+            contactResolver.resolveContact(phoneOrQuery)
+        } else {
+            null
+        }
+        val dialString = resolvedContact?.phoneNumber ?: phoneOrQuery
+        val sanitized = dialString.filter { it.isDigit() || it == '+' }
         val uri = if (sanitized.isNotBlank()) Uri.parse("tel:$sanitized") else Uri.parse("tel:")
         val intent = Intent(Intent.ACTION_DIAL, uri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-        "Dialer opened${if (sanitized.isNotBlank()) " for $sanitized" else " ($phoneOrQuery)"}"
+        if (resolvedContact != null) {
+            "Dialer opened for ${resolvedContact.displayName} ($sanitized)"
+        } else {
+            "Dialer opened${if (sanitized.isNotBlank()) " for $sanitized" else " ($phoneOrQuery)"}"
+        }
     }
 
     /**
-     * S07: WhatsApp & SMS Composer Handoff
+     * S07: WhatsApp & SMS Composer Handoff with Spoken Contact Name Resolution
      */
     fun sendWhatsAppOrSms(phone: String, message: String, preferWhatsApp: Boolean = true): Result<String> = runCatching {
-        val cleanPhone = phone.filter { it.isDigit() || it == '+' }
+        val resolvedContact = if (phone.any { it.isLetter() }) {
+            contactResolver.resolveContact(phone)
+        } else {
+            null
+        }
+        val targetPhone = resolvedContact?.normalizedDigits ?: phone
+        val cleanPhone = targetPhone.filter { it.isDigit() || it == '+' }
         if (preferWhatsApp) {
             return openAppOrExecuteDeepAction(
                 appNameOrRawCommand = "whatsapp",
                 subAction = "MESSAGE",
-                queryOrTarget = phone,
+                queryOrTarget = cleanPhone.ifBlank { phone },
                 messageText = message
             )
         } else {
@@ -770,8 +827,73 @@ class JarvisSystemController(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(smsIntent)
-            "SMS composer opened"
+            "SMS composer opened${if (resolvedContact != null) " for ${resolvedContact.displayName}" else ""}"
         }
+    }
+
+    /**
+     * Toggles the System-Wide Floating Arc-Reactor Overlay HUD ([JarvisFloatingOverlayService]).
+     */
+    fun toggleFloatingOverlay(): Result<String> = runCatching {
+        if (!JarvisFloatingOverlayService.canDrawOverlays(context)) {
+            openOverlayPermissionSettings()
+            return@runCatching "Grant 'Display over other apps' permission to enable Floating Arc-Reactor HUD"
+        }
+        if (JarvisFloatingOverlayService.isOverlayRunning) {
+            JarvisFloatingOverlayService.stopOverlay(context)
+            "Floating Arc-Reactor Overlay closed"
+        } else {
+            JarvisFloatingOverlayService.startOverlay(context)
+            "Floating Arc-Reactor Overlay active over all apps"
+        }
+    }
+
+    fun openOverlayPermissionSettings(): Result<String> = runCatching {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+        } else {
+            Intent(Settings.ACTION_SETTINGS)
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        "Opened Display Over Other Apps permission settings"
+    }
+
+    fun openNotificationListenerSettings(): Result<String> = runCatching {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        "Opened Notification Access settings"
+    }
+
+    /**
+     * Arms or disarms Anti-Theft Hardware Accelerometer Sentry Mode.
+     */
+    fun toggleSentryMode(scope: CoroutineScope): Result<String> = runCatching {
+        if (sentryAndBeaconManager.isSentryArmed) {
+            sentryAndBeaconManager.disarmSentryMode()
+        } else {
+            sentryAndBeaconManager.armSentryMode(scope)
+        }
+    }
+
+    /**
+     * Triggers the "Where Are You Jarvis?" 100%-volume Audio & LED Strobe Beacon.
+     */
+    fun triggerWhereAreYouBeacon(scope: CoroutineScope, onSpeak: ((String) -> Unit)? = null): Result<String> = runCatching {
+        sentryAndBeaconManager.triggerWhereAreYouBeacon(scope, onSpeak ?: {})
+    }
+
+    /**
+     * Sends a zero-screen inline voice reply to the latest WhatsApp/SMS/Telegram notification via [JarvisNotificationService].
+     */
+    fun replyToLatestNotification(replyText: String, senderQuery: String = ""): Result<String> {
+        return JarvisNotificationService.sendInlineVoiceReply(context, replyText, senderQuery)
     }
 
     /**

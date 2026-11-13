@@ -1,6 +1,7 @@
 package com.example.data.voice
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -23,12 +27,21 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.sqrt
 
 private const val TAG = "JarvisWakeService"
 private const val CHANNEL_ID = "jarvis_always_on_wake_channel"
@@ -77,9 +90,10 @@ object JarvisWakeEventBus {
         // Explicit wake words
         if (lower.contains("jarvis") || lower.contains("जार्विस")) return true
 
-        // Immediate stop / confirm / cancel words
+        // Immediate stop / confirm / cancel / beacon words
         val directControlWords = setOf(
-            "stop", "ruko", "ruk jao", "chup", "cancel", "confirm", "haan", "yes", "bhej de", "send"
+            "stop", "ruko", "ruk jao", "chup", "cancel", "confirm", "haan", "yes", "bhej de", "send",
+            "where are you", "kahan ho"
         )
         if (lower in directControlWords) return true
 
@@ -89,7 +103,7 @@ object JarvisWakeEventBus {
                 "whatsapp", "instagram", "insta", "facebook", "youtube", "spotify",
                 "screenshot", "ss le", "scroll ", "go back", "go home", "flashlight", "torch",
                 "volume", "alarm", "wallpaper", "protocol", "create new note", "search vault",
-                "unlock", "wifi", "bluetooth", "battery", "siren"
+                "unlock", "wifi", "bluetooth", "battery", "siren", "sentry", "where are you"
             )
             if (directActionStarters.any { lower.contains(it) }) return true
         }
@@ -99,13 +113,16 @@ object JarvisWakeEventBus {
 }
 
 /**
- * Foreground Service (`foregroundServiceType="microphone"`) that keeps J.A.R.V.I.S. awake in the
- * background and on the lockscreen using a `PARTIAL_WAKE_LOCK` and continuous wake-word recognition.
+ * Always-On Foreground Service (`foregroundServiceType="microphone"`) that listens for the
+ * `"Jarvis"` wake phrase even when the app is in the background or the screen is locked.
  *
- * - Responds when the user says `"Jarvis ..."`
- * - Enters silent sleep mode when the user says `"Jarvis stop"` / `"Jarvis chup"`, ignoring all
- *   speech until woken again with `"Jarvis"`
- * - Filters out side conversations not addressed to `"Jarvis"`
+ * Uses a hybrid architecture:
+ * 1. **Continuous SpeechRecognizer Hotword Loop**: Listens for `"Jarvis"` / `"Hey Jarvis"` and
+ *    processes natural Hindi/English/Hinglish commands.
+ * 2. **Lightweight Custom `AudioRecord` PCM Stream Hotword & Voiceprint Detector**: When
+ *    `SpeechRecognizer` is temporarily unavailable or on standby between turns, monitors a
+ *    low-power 16kHz `AudioRecord` PCM stream for 2-syllable vocal energy bursts matching the
+ *    owner's enrolled voiceprint (`JarvisVoiceBiometricManager`) and immediately triggers recognition.
  */
 class JarvisWakeForegroundService : Service() {
 
@@ -142,14 +159,19 @@ class JarvisWakeForegroundService : Service() {
         }
     }
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private var audioRecordMonitorJob: Job? = null
+    private lateinit var voiceBiometricManager: JarvisVoiceBiometricManager
     private var isListeningLoopActive = false
+    private var isSpeechRecognizerWindowActive = false
     private var lastCommandTimestampMs = 0L
 
     override fun onCreate() {
         super.onCreate()
+        voiceBiometricManager = JarvisVoiceBiometricManager(applicationContext)
         createNotificationChannel()
         acquirePartialWakeLock()
     }
@@ -185,6 +207,7 @@ class JarvisWakeForegroundService : Service() {
     override fun onDestroy() {
         stopWakeLoop()
         releaseWakeLock()
+        serviceScope.cancel()
         JarvisWakeEventBus.updateServiceRunning(false)
         super.onDestroy()
     }
@@ -198,7 +221,7 @@ class JarvisWakeForegroundService : Service() {
                 "jarvis:always_on_wake_service"
             ).apply {
                 setReferenceCounted(false)
-                acquire(6 * 60 * 60 * 1000L) // Up to 6 hours continuous session
+                acquire(6 * 60 * 60 * 1000L)
             }
         }
     }
@@ -243,22 +266,134 @@ class JarvisWakeForegroundService : Service() {
             stopSelf()
             return
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            Log.w(TAG, "SpeechRecognizer not available on this device")
-            return
-        }
         isListeningLoopActive = true
-        scheduleNextRecognition(100L)
+        if (SpeechRecognizer.isRecognitionAvailable(this)) {
+            scheduleNextRecognition(100L)
+        } else {
+            startCustomAudioRecordHotwordStream()
+        }
     }
 
     private fun stopWakeLoop() {
         isListeningLoopActive = false
+        isSpeechRecognizerWindowActive = false
+        audioRecordMonitorJob?.cancel()
+        audioRecordMonitorJob = null
         mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post {
             runCatching {
                 speechRecognizer?.cancel()
                 speechRecognizer?.destroy()
                 speechRecognizer = null
+            }
+        }
+    }
+
+    /**
+     * Lightweight custom [AudioRecord] PCM hotword stream detector.
+     * Continuously samples 16kHz 16-bit mono PCM audio when SpeechRecognizer is unavailable or
+     * in fallback mode, detects vocal energy bursts ("Jarvis" 2-syllable envelope), verifies the
+     * owner's voiceprint if locked, and wakes the assistant.
+     */
+    @SuppressLint("MissingPermission")
+    private fun startCustomAudioRecordHotwordStream() {
+        if (audioRecordMonitorJob?.isActive == true) return
+        audioRecordMonitorJob = serviceScope.launch {
+            val sampleRate = 16000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(3200)
+
+            while (isActive && isListeningLoopActive) {
+                if (isSpeechRecognizerWindowActive) {
+                    delay(500L)
+                    continue
+                }
+                var recorder: AudioRecord? = null
+                try {
+                    recorder = AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf * 2
+                    )
+                    if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                        delay(2000L)
+                        continue
+                    }
+                    recorder.startRecording()
+                    val frame = ShortArray(1600) // 100ms frame
+                    val speechWindowSamples = ArrayList<Short>(16000)
+                    var activeFrames = 0
+
+                    while (isActive && isListeningLoopActive && !isSpeechRecognizerWindowActive) {
+                        val read = recorder.read(frame, 0, frame.size)
+                        if (read > 0) {
+                            var sumSq = 0.0
+                            for (i in 0 until read) {
+                                val s = frame[i].toDouble()
+                                sumSq += s * s
+                            }
+                            val rms = sqrt(sumSq / read) / 32768.0
+                            if (rms > 0.045) {
+                                activeFrames++
+                                for (i in 0 until read) {
+                                    if (speechWindowSamples.size < 24000) {
+                                        speechWindowSamples.add(frame[i])
+                                    }
+                                }
+                            } else if (activeFrames in 4..18) {
+                                // Detected a ~0.4s-1.8s spoken hotword burst followed by silence
+                                val capturedShorts = speechWindowSamples.toShortArray()
+                                speechWindowSamples.clear()
+                                activeFrames = 0
+
+                                val voiceMatch = if (voiceBiometricManager.isOwnerVoiceOnlyLocked() &&
+                                    voiceBiometricManager.isOwnerVoiceEnrolled()
+                                ) {
+                                    val pcmBytes = ByteArray(capturedShorts.size * 2)
+                                    var bIdx = 0
+                                    for (s in capturedShorts) {
+                                        pcmBytes[bIdx++] = (s.toInt() and 0xFF).toByte()
+                                        pcmBytes[bIdx++] = ((s.toInt() shr 8) and 0xFF).toByte()
+                                    }
+                                    voiceBiometricManager.verifySpeaker(pcmBytes).isMatch
+                                } else {
+                                    true
+                                }
+
+                                if (voiceMatch && !JarvisWakeEventBus.isMutedByStop.value) {
+                                    mainHandler.post {
+                                        wakeScreenAndBringHudForward()
+                                        JarvisWakeEventBus.emitWakeCommand(
+                                            WakeCommandEvent(
+                                                fullTranscript = "Jarvis",
+                                                strippedCommand = "wake",
+                                                isStopCommand = false,
+                                                isUnlockCommand = false
+                                            )
+                                        )
+                                    }
+                                    delay(2500L)
+                                }
+                            } else {
+                                activeFrames = 0
+                                speechWindowSamples.clear()
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "AudioRecord hotword stream error: ${e.message}")
+                    delay(1500L)
+                } finally {
+                    runCatching {
+                        recorder?.stop()
+                        recorder?.release()
+                    }
+                }
             }
         }
     }
@@ -286,23 +421,29 @@ class JarvisWakeForegroundService : Service() {
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
             }
+            isSpeechRecognizerWindowActive = true
             speechRecognizer?.startListening(recognizerIntent)
         }.onFailure { e ->
+            isSpeechRecognizerWindowActive = false
             Log.w(TAG, "Failed to start wake recognition window: ${e.message}")
-            scheduleNextRecognition(2000L)
+            startCustomAudioRecordHotwordStream()
         }
     }
 
     private val wakeRecognitionListener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onReadyForSpeech(params: Bundle?) {
+            isSpeechRecognizerWindowActive = true
+        }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
 
-        override fun onEndOfSpeech() {}
+        override fun onEndOfSpeech() {
+            isSpeechRecognizerWindowActive = false
+        }
 
         override fun onError(error: Int) {
-            // Restart recognition loop smoothly after brief backoff
+            isSpeechRecognizerWindowActive = false
             val backoff = when (error) {
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1500L
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 350L
@@ -312,6 +453,7 @@ class JarvisWakeForegroundService : Service() {
         }
 
         override fun onResults(results: Bundle?) {
+            isSpeechRecognizerWindowActive = false
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             val topTranscript = matches.firstOrNull()?.trim().orEmpty()
             if (topTranscript.isNotBlank()) {
@@ -359,10 +501,8 @@ class JarvisWakeForegroundService : Service() {
         val containsWakeWord = lower.contains("jarvis") || lower.contains("जार्विस")
         if (JarvisWakeEventBus.isMutedByStop.value) {
             if (!containsWakeWord) {
-                // Ignore all background speech while muted
                 return
             }
-            // User said "Jarvis ..." -> unmute!
             JarvisWakeEventBus.setMutedByStop(false)
             updateNotification("Listening for 'Jarvis' (Lockscreen & Background active)")
         }

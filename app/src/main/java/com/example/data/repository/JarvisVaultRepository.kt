@@ -321,7 +321,86 @@ class JarvisVaultRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    // --- SEED FOUNDATION VAULT & SKILLS (FROM JARVIS GUIDE PDF) ---
+    // --- SEED FRESH J.A.R.V.I.S. OS VAULT & PURGE LEGACY BUSINESS STUBS ---
+
+    private val freshJarvisOsNotes = listOf(
+        Triple(
+            "jarvis_os_core.md",
+            "J.A.R.V.I.S. Autonomous OS Core Directives",
+            "index" to """
+                # J.A.R.V.I.S. Android OS — Core Autonomous Directives
+                - Identity: J.A.R.V.I.S. (Just A Rather Very Intelligent System), an autonomous voice-first Android Personal OS Assistant.
+                - Languages: Fluent in English, Hindi, and Hinglish.
+                - Hardware Mastery: Full voice control over Flashlight/Torch, Strobe, Media & Ring Volume, Silent/Vibrate/DND, Alarms, Battery Telemetry, Emergency Siren, Sentry Motion Anti-Theft Mode, and Audio Locator Beacon.
+                - App & Social Mastery: Instant launch and deep-link automation for WhatsApp (Messages, Status, Calls), Instagram (Search, Story, Reels, DMs), Facebook, YouTube, Spotify, Gmail, Maps, Chrome, Camera, Settings, and any installed phone app.
+                - System Services: Accessibility Command Router, Floating Arc-Reactor Overlay HUD, Live Notification Reader & Voice Reply, and Always-On 'Jarvis' Wake Word with Owner Voiceprint Lock.
+            """.trimIndent()
+        ),
+        Triple(
+            "device_protocols.md",
+            "Hardware & System Automation Protocols",
+            "protocol" to """
+                # Active Hardware & OS Protocols
+                - **Work Mode**: Sets media volume to 35%, enables focus profile, and prepares daily schedule.
+                - **Cinema Mode**: Disables Torch, sets media volume to 85%, and launches media controls.
+                - **Sleep / Night Protocol**: Sets phone to Silent/Vibrate, turns off Torch, lowers volume to 10%, and arms morning alarm.
+                - **Driving Mode**: Enables speakerphone routing, sets volume to 90%, and activates hands-free WhatsApp/SMS voice reply.
+                - **Sentry Mode**: Arms accelerometer anti-theft motion detector with 10Hz LED strobe and max-volume security siren.
+            """.trimIndent()
+        ),
+        Triple(
+            "contacts_shortcuts.md",
+            "Voice Contact & Comms Routing",
+            "comms" to """
+                # Voice Comms & Contact Resolution
+                - Resolves spoken names and Hindi/English family nicknames ("Papa"/"Dad", "Mummy"/"Mom", "Bhai", "Didi") directly against Android ContactsContract.
+                - Supports hands-free WhatsApp message drafting & sending ("WhatsApp Rahul saying I am reaching in 10 minutes") and speakerphone dialer handoff ("Call Papa").
+                - Supports zero-screen inline voice reply to incoming WhatsApp and SMS notifications.
+            """.trimIndent()
+        ),
+        Triple(
+            "voice_persona.md",
+            "J.A.R.V.I.S. Bilingual Voice Persona",
+            "memory" to """
+                # Voice & Response Style
+                - Address the owner respectfully as "Sir" or "Commander".
+                - Keep spoken responses crisp, natural, and under 2 sentences for fast TextToSpeech playback.
+                - Match the owner's language automatically (English, Hindi, or natural Hinglish).
+                - Execute hardware toggles, app launches, and system commands immediately without unnecessary disclaimers.
+            """.trimIndent()
+        ),
+        Triple(
+            "security_telemetry.md",
+            "Voice Biometrics & Privacy Guard",
+            "security" to """
+                # Security & Privacy Architecture
+                - Owner Voiceprint Lock: Verifies 12-D acoustic voice signature before executing sensitive or lockscreen commands.
+                - Side-Conversation Filter: Ignores background room chatter not addressed to Jarvis.
+                - Banking & Password Guard: Accessibility automation automatically pauses on banking/UPI apps and password/PIN/OTP fields.
+            """.trimIndent()
+        )
+    )
+
+    /**
+     * Wipes all existing Vault notes and chat history and seeds a 100% fresh J.A.R.V.I.S. OS memory.
+     */
+    suspend fun resetToFreshJarvisOsMemory(): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        val notesCol = db.collection("users").document(uid).collection("vault_notes")
+        val existingNotes = notesCol.get().await()
+        for (doc in existingNotes.documents) {
+            doc.reference.delete().await()
+        }
+        clearChatHistory()
+        for ((fileName, title, catAndContent) in freshJarvisOsNotes) {
+            saveVaultNote(
+                fileName = fileName,
+                title = title,
+                category = catAndContent.first,
+                content = catAndContent.second
+            ).getOrThrow()
+        }
+    }
 
     suspend fun ensureStarterFoundationSeeded(): Result<Unit> = runCatching {
         val uid = requireUserId()
@@ -335,110 +414,31 @@ class JarvisVaultRepository(private val db: FirebaseFirestore) {
             throw e
         }
 
-        if (existingNotes.isEmpty) {
-            val starterNotes = listOf(
-                Triple(
-                    "CLAUDE.md",
-                    "Jarvis Master Operating Manual",
-                    "index" to """
-                        # CLAUDE.md — Jarvis Business OS Context Index
-                        Always read these vault files before answering or running any skill:
-                        1. `offers.md` — Core offers, deliverables, pricing tiers, and turnaround times.
-                        2. `customers.md` — Ideal Customer Profile (ICP), pain points, objections, and buying triggers.
-                        3. `voice.md` — Brand tone, communication rules, formatting preferences, and signature sign-off.
-                        4. `goals.md` — 90-day revenue targets, weekly KPIs, and current top priorities.
-                        5. `numbers.csv` — Weekly business metrics (revenue, leads, calls booked, proposals sent).
-                        
-                        OPERATING RULES:
-                        - Do not invent facts not in the vault; write TODO where information is missing.
-                        - Match the exact tone in `voice.md` when drafting client messages or emails.
-                        - Prioritize actions that move the needle on `goals.md`.
-                    """.trimIndent()
-                ),
-                Triple(
-                    "offers.md",
-                    "Offers, Packages & Pricing",
-                    "memory" to """
-                        # My Offers & Pricing
-                        
-                        ## 1. AI Operations Foundation Sprint — $2,500 (One-Time, 14 Days)
-                        - **Deliverables**: Complete Business Vault setup, 5 custom AI Skills (/plan-day, /numbers, /inbox, /proposal, /followup), and team voice workflow training.
-                        - **Guarantee**: Save 8+ hours/week of repetitive prompting within 14 days.
-                        
-                        ## 2. Fractional AI Growth Retainer — $4,500/month
-                        - **Deliverables**: Ongoing workflow automation, weekly KPI tracking, outbound pipeline agents, and bi-weekly strategy calls.
-                        - **Ideal For**: B2B agencies and founders doing $30k–$150k/mo.
-                        
-                        ## 3. Custom Audit & Roadmap — $750
-                        - **Deliverables**: 60-min deep-dive audit + 30-day automation blueprint (credited toward Sprint if upgraded within 7 days).
-                    """.trimIndent()
-                ),
-                Triple(
-                    "customers.md",
-                    "Ideal Customers & Pain Points",
-                    "memory" to """
-                        # Ideal Customer Profile (ICP)
-                        
-                        ## Who They Are
-                        - B2B service founders, agency owners, and solo consultants (5–25 person teams).
-                        - Explaining the same offers, prices, and tone to chat windows every single day.
-                        
-                        ## Top Pain Points
-                        - Context amnesia: re-explaining business context on every prompt.
-                        - Inbox overload: 20+ client and lead emails waiting for replies daily.
-                        - Scattered weekly numbers: no clear pulse on week-over-week pipeline conversion.
-                        
-                        ## Buying Triggers
-                        - Missed a follow-up on a high-ticket proposal.
-                        - Working 60+ hours/week on manual client admin and repetitive writing.
-                    """.trimIndent()
-                ),
-                Triple(
-                    "voice.md",
-                    "Brand Voice & Writing Rules",
-                    "memory" to """
-                        # My Voice & Tone Guidelines
-                        
-                        ## Core Tone
-                        - Direct, warm, peer-to-peer, and zero fluff.
-                        - Write like a sharp founder texting a respected colleague—never sound like a corporate press release.
-                        
-                        ## Strict Rules
-                        - Keep sentences punchy (under 20 words when possible).
-                        - Never use buzzwords like "synergy", "delve", "tapestry", or "game-changer".
-                        - Always end client emails with a clear single next step or question.
-                        - Sign off with: "Best,\n[Your Name]"
-                    """.trimIndent()
-                ),
-                Triple(
-                    "goals.md",
-                    "Quarterly & Weekly Goals",
-                    "memory" to """
-                        # Current Business Goals
-                        
-                        ## Q4 Main Objective
-                        - Reach $35,000 MRR by closing 4 new Fractional AI Growth Retainers and 6 Foundation Sprints.
-                        
-                        ## This Week's Priorities
-                        1. Follow up on 3 pending Foundation Sprint proposals ($7,500 total pipeline).
-                        2. Ship the new case study video and send to warm newsletter subscribers.
-                        3. Keep daily execution focused on the top 3 revenue-generating tasks first.
-                    """.trimIndent()
-                ),
-                Triple(
-                    "numbers.csv",
-                    "Weekly Business Numbers (CSV)",
-                    "data" to """
-                        Week,Revenue_USD,New_Leads,Client_Calls,Proposals_Sent,Deals_Closed,Inbox_Zero_Days
-                        2026-10-19,18500,24,7,4,2,3
-                        2026-10-26,21000,31,9,5,2,4
-                        2026-11-02,19750,28,8,6,1,3
-                        2026-11-09,26500,39,12,8,3,5
-                    """.trimIndent()
-                )
-            )
+        val legacyBusinessFileNames = setOf(
+            "offers.md", "customers.md", "numbers.csv", "claude.md", "voice.md", "goals.md"
+        )
+        var purgedLegacyBusinessData = false
+        for (doc in existingNotes.documents) {
+            val fName = doc.getString("fileName")?.lowercase().orEmpty()
+            val content = doc.getString("content").orEmpty()
+            if (fName in legacyBusinessFileNames ||
+                content.contains("Fractional AI Growth Retainer", ignoreCase = true) ||
+                content.contains("Ideal Customer Profile", ignoreCase = true) ||
+                content.contains("Jarvis Business OS", ignoreCase = true) ||
+                content.contains("Revenue_USD", ignoreCase = true)
+            ) {
+                doc.reference.delete().await()
+                purgedLegacyBusinessData = true
+            }
+        }
 
-            for ((fileName, title, catAndContent) in starterNotes) {
+        if (purgedLegacyBusinessData) {
+            runCatching { clearChatHistory() }
+        }
+
+        val remainingNotes = notesCol.get().await()
+        if (remainingNotes.isEmpty) {
+            for ((fileName, title, catAndContent) in freshJarvisOsNotes) {
                 saveVaultNote(
                     fileName = fileName,
                     title = title,
