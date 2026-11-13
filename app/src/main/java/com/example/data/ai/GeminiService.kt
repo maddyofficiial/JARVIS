@@ -30,10 +30,22 @@ data class VaultIntelligenceBrief(
     val recommendedSkillCommand: String
 )
 
+data class VoiceActionResolution(
+    val transcript: String,
+    val actionType: String, // "SAVE_NOTE", "TRIGGER_SKILL", or "TASK_RESPONSE"
+    val noteFileName: String = "",
+    val noteTitle: String = "",
+    val noteCategory: String = "memory",
+    val noteContent: String = "",
+    val skillCommand: String = "",
+    val spokenResponse: String = ""
+)
+
 /**
  * Integrates with the Firebase AI Logic SDK (`Firebase.ai`) to power intelligent
- * content generation, structured executive briefings, and note enhancement for
- * Jarvis Business Vault tasks.
+ * content generation, structured executive briefings, note enhancement, and
+ * multimodal hands-free voice command processing (`AudioRecord` WAV -> Note / Skill)
+ * for Jarvis Business Vault tasks.
  */
 class GeminiService {
 
@@ -76,6 +88,41 @@ class GeminiService {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = executiveBriefSchema
+            }
+        )
+    }
+
+    private val voiceActionSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "transcript" to Schema.string(description = "Exact transcription of what the user said in the audio recording"),
+                "actionType" to Schema.enumeration(
+                    values = listOf("SAVE_NOTE", "TRIGGER_SKILL", "TASK_RESPONSE"),
+                    description = "SAVE_NOTE if the user wants to save/add/update a Vault note, TRIGGER_SKILL if the user wants to execute a skill or system command, or TASK_RESPONSE if asking a business question or task"
+                ),
+                "noteFileName" to Schema.string(description = "Target Vault file name when actionType is SAVE_NOTE (e.g. voice_note.md, goals.md, offers.md, customers.md)"),
+                "noteTitle" to Schema.string(description = "Human-readable title for the note when actionType is SAVE_NOTE"),
+                "noteCategory" to Schema.string(description = "Category for the note: memory, index, or data"),
+                "noteContent" to Schema.string(description = "Structured Markdown content to save into the Vault note when actionType is SAVE_NOTE"),
+                "skillCommand" to Schema.string(description = "Slash command with any arguments when actionType is TRIGGER_SKILL (e.g. /plan-day, /numbers, /inbox, /wallpaper, /hardware torch on, /protocol Work Mode)"),
+                "spokenResponse" to Schema.string(description = "Concise, natural response (1 to 3 sentences) for Jarvis to speak aloud via Android TextToSpeech")
+            ),
+            optionalProperties = listOf(
+                "noteFileName",
+                "noteTitle",
+                "noteCategory",
+                "noteContent",
+                "skillCommand"
+            )
+        )
+    }
+
+    private val voiceActionModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = voiceActionSchema
             }
         )
     }
@@ -270,6 +317,116 @@ class GeminiService {
         } catch (e: Exception) {
             Log.e(TAG, "Vault note enhancement failed", e)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Processes raw WAV audio captured via the Android [android.media.AudioRecord] API
+     * and determines whether to save a Vault note, trigger a Skill, or answer a business task,
+     * returning a structured [VoiceActionResolution] with a spoken summary for TextToSpeech.
+     */
+    suspend fun processVoiceAudioCommand(
+        wavBytes: ByteArray,
+        vaultNotes: List<VaultNote>,
+        skills: List<Skill>
+    ): Result<VoiceActionResolution> {
+        return try {
+            val promptText = buildString {
+                appendLine(buildBusinessVaultContext(vaultNotes, skills))
+                appendLine()
+                appendLine("Listen to the attached user voice recording (`audio/wav`).")
+                appendLine("1. Transcribe what the user said into `transcript`.")
+                appendLine("2. Determine the user's intent (`actionType`):")
+                appendLine("   - `SAVE_NOTE`: if the user asks to save, add, record, or update a note/memory in the Vault. Populate `noteFileName` (default `voice_note.md`), `noteTitle`, `noteCategory` (`memory`, `index`, or `data`), and `noteContent` (clean Markdown).")
+                appendLine("   - `TRIGGER_SKILL`: if the user asks to run or trigger any stored skill or system command (e.g. `/plan-day`, `/numbers`, `/inbox`, `/wallpaper`, `/hardware`, `/protocol`, `/call`, `/message`, `/schedule`). Populate `skillCommand` starting with `/`.")
+                appendLine("   - `TASK_RESPONSE`: for general questions, summaries, or business tasks grounded in the Vault.")
+                appendLine("3. Provide a concise, natural `spokenResponse` (1-3 sentences) suitable for Android TextToSpeech read-out.")
+            }
+
+            val multimodalInput = content {
+                inlineData(wavBytes, "audio/wav")
+                text(promptText)
+            }
+
+            val response = withTimeout(60_000L) {
+                voiceActionModel.generateContent(multimodalInput)
+            }
+            val rawJson = response.text ?: throw IllegalStateException("Empty voice resolution JSON.")
+            val json = JSONObject(rawJson)
+
+            val transcript = json.optString("transcript", "").trim()
+            val actionType = json.optString("actionType", "TASK_RESPONSE").trim()
+            val rawFileName = json.optString("noteFileName", "voice_note.md").trim().ifBlank { "voice_note.md" }
+            val normalizedFileName = if (rawFileName.contains(".")) rawFileName else "$rawFileName.md"
+            val noteTitle = json.optString("noteTitle", "Voice Note").trim().ifBlank { "Voice Note" }
+            val noteCategory = json.optString("noteCategory", "memory").trim().ifBlank { "memory" }
+            val noteContent = json.optString("noteContent", transcript).trim().ifBlank { transcript }
+            val rawSkillCmd = json.optString("skillCommand", "").trim()
+            val normalizedSkillCmd = if (rawSkillCmd.isNotBlank() && !rawSkillCmd.startsWith("/")) {
+                "/$rawSkillCmd"
+            } else {
+                rawSkillCmd
+            }
+            val spokenResponse = json.optString(
+                "spokenResponse",
+                if (actionType == "SAVE_NOTE") "Saved note to $normalizedFileName." else "Command processed."
+            ).trim()
+
+            Result.success(
+                VoiceActionResolution(
+                    transcript = transcript,
+                    actionType = actionType,
+                    noteFileName = normalizedFileName,
+                    noteTitle = noteTitle,
+                    noteCategory = noteCategory,
+                    noteContent = noteContent,
+                    skillCommand = normalizedSkillCmd,
+                    spokenResponse = spokenResponse
+                )
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Voice audio command timed out", e)
+            Result.failure(IllegalStateException("Voice command processing timed out.", e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Voice audio command processing failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Generates a concise 2-sentence spoken summary of a [VaultNote] for Android TextToSpeech readout.
+     */
+    suspend fun summarizeNoteForSpeech(note: VaultNote): Result<String> {
+        return try {
+            val prompt = buildString {
+                appendLine("Summarize the following Business Vault note (`${note.fileName}` - ${note.title}) in 2 concise, natural spoken sentences so Jarvis can read it aloud to the user via TextToSpeech.")
+                appendLine("Do not use Markdown symbols or bullet points:")
+                appendLine()
+                appendLine(note.content)
+            }
+            val response = withTimeout(30_000L) {
+                fastBusinessModel.generateContent(prompt)
+            }
+            val text = response.text?.trim().orEmpty()
+            if (text.isNotEmpty()) {
+                Result.success(text)
+            } else {
+                Result.failure(IllegalStateException("Empty summary"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Falling back to local summary for speech: ${e.message}")
+            val localFallback = "${note.title} (${note.fileName}). " +
+                note.content
+                    .lineSequence()
+                    .map { it.trim().removePrefix("#").removePrefix("-").trim() }
+                    .filter { it.isNotBlank() }
+                    .take(3)
+                    .joinToString(". ")
+            Result.success(localFallback)
         }
     }
 

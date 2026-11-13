@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -65,6 +69,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -87,10 +92,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.data.model.Skill
 import com.example.data.model.VaultNote
 import com.example.ui.theme.JarvisAmber
@@ -119,14 +126,39 @@ fun VaultScreen(
     onRunBusinessTask: (String) -> Unit = {},
     onClearBusinessTaskResult: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit = {},
-    onSortOrderChange: (VaultSortOrder) -> Unit = {}
+    onSortOrderChange: (VaultSortOrder) -> Unit = {},
+    onToggleAudioRecordVoice: () -> Unit = {},
+    onReadNoteSummaryAloud: (VaultNote) -> Unit = {},
+    onSpeakText: (String) -> Unit = {},
+    onStopTts: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     var editingNote by remember { mutableStateOf<VaultNote?>(null) }
     var isCreatingNewNote by remember { mutableStateOf(false) }
     var showInterviewWizard by remember { mutableStateOf(false) }
     var showTeachSkillDialog by remember { mutableStateOf(false) }
     var selectedCategoryFilter by remember { mutableStateOf("all") }
     var businessTaskInput by remember { mutableStateOf("") }
+
+    val audioRecordPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onToggleAudioRecordVoice()
+        }
+    }
+
+    val handleAudioRecordMicClick = {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            onToggleAudioRecordVoice()
+        } else {
+            audioRecordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 
     var localSearchQuery by remember(uiState.vaultSearchQuery) { mutableStateOf(uiState.vaultSearchQuery) }
     var localSortOrder by remember(uiState.vaultSortOrder) { mutableStateOf(uiState.vaultSortOrder) }
@@ -575,10 +607,43 @@ fun VaultScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            IconButton(
+                                onClick = handleAudioRecordMicClick,
+                                enabled = !uiState.isProcessingVoiceCommand,
+                                colors = IconButtonDefaults.iconButtonColors(
+                                    containerColor = if (uiState.isRecordingAudio)
+                                        JarvisRose
+                                    else
+                                        MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = if (uiState.isRecordingAudio)
+                                        Color.White
+                                    else
+                                        MaterialTheme.colorScheme.secondary
+                                ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("vault_audio_record_mic_button")
+                            ) {
+                                if (uiState.isProcessingVoiceCommand) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (uiState.isRecordingAudio) Icons.Default.Stop else Icons.Default.Mic,
+                                        contentDescription = if (uiState.isRecordingAudio)
+                                            "Stop Voice Recording"
+                                        else
+                                            "Record Voice Note or Skill"
+                                    )
+                                }
+                            }
+
                             OutlinedTextField(
                                 value = businessTaskInput,
                                 onValueChange = { businessTaskInput = it },
-                                placeholder = { Text("Run task on Vault…") },
+                                placeholder = { Text("Run task or tap Mic…") },
                                 singleLine = true,
                                 modifier = Modifier
                                     .weight(1f)
@@ -609,6 +674,60 @@ fun VaultScreen(
                             }
                         }
 
+                        AnimatedVisibility(visible = uiState.isRecordingAudio || uiState.isProcessingVoiceCommand) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 10.dp)
+                                    .testTag("vault_voice_recording_banner"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (uiState.isRecordingAudio)
+                                    JarvisRose.copy(alpha = 0.14f)
+                                else
+                                    MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (uiState.isRecordingAudio) JarvisRose else JarvisCyan
+                                )
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (uiState.isRecordingAudio)
+                                                "Recording voice… Speak note or skill command"
+                                            else
+                                                "Processing voice command…",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (uiState.isRecordingAudio) JarvisRose else JarvisCyan,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (uiState.isRecordingAudio) {
+                                            TextButton(
+                                                onClick = handleAudioRecordMicClick,
+                                                modifier = Modifier.testTag("vault_stop_recording_button")
+                                            ) {
+                                                Text("Done", color = JarvisRose, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    if (uiState.isRecordingAudio) {
+                                        LinearProgressIndicator(
+                                            progress = { uiState.recordingAudioLevel.coerceIn(0.08f, 1f) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = JarvisRose
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                }
+                            }
+                        }
+
                         AnimatedVisibility(visible = !uiState.vaultTaskResult.isNullOrBlank()) {
                             Surface(
                                 modifier = Modifier
@@ -630,15 +749,39 @@ fun VaultScreen(
                                             color = JarvisCyan,
                                             fontWeight = FontWeight.Bold
                                         )
-                                        IconButton(
-                                            onClick = onClearBusinessTaskResult,
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = "Clear",
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = {
+                                                    if (uiState.isSpeakingTts) {
+                                                        onStopTts()
+                                                    } else {
+                                                        onSpeakText(uiState.vaultTaskResult.orEmpty())
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .testTag("speak_vault_task_result_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (uiState.isSpeakingTts)
+                                                        Icons.Default.Stop
+                                                    else
+                                                        Icons.AutoMirrored.Filled.VolumeUp,
+                                                    contentDescription = "Read Result Aloud",
+                                                    tint = JarvisCyan,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = onClearBusinessTaskResult,
+                                                modifier = Modifier.size(24.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = "Clear",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
@@ -663,12 +806,51 @@ fun VaultScreen(
                                     border = BorderStroke(1.dp, JarvisEmerald.copy(alpha = 0.45f))
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
-                                        Text(
-                                            text = brief.headline,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = brief.headline,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    if (uiState.isSpeakingTts) {
+                                                        onStopTts()
+                                                    } else {
+                                                        val briefSpeech = buildString {
+                                                            append(brief.headline)
+                                                            append(". ")
+                                                            if (brief.topPriorities.isNotEmpty()) {
+                                                                append("Top priorities: ")
+                                                                append(brief.topPriorities.joinToString(". "))
+                                                                append(". ")
+                                                            }
+                                                            append(brief.kpiInsight)
+                                                        }
+                                                        onSpeakText(briefSpeech)
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("speak_vault_brief_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (uiState.isSpeakingTts)
+                                                        Icons.Default.Stop
+                                                    else
+                                                        Icons.AutoMirrored.Filled.VolumeUp,
+                                                    contentDescription = "Read Executive Brief Aloud",
+                                                    tint = JarvisEmerald,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
                                         if (brief.topPriorities.isNotEmpty()) {
                                             Spacer(modifier = Modifier.height(6.dp))
                                             for (priority in brief.topPriorities) {
@@ -776,6 +958,8 @@ fun VaultScreen(
                                 ExpandableVaultNoteCard(
                                     note = note,
                                     isEnhancing = uiState.enhancingNoteId == note.id,
+                                    isSpeaking = uiState.isSpeakingTts && uiState.speakingNoteId == note.id,
+                                    onReadAloud = { onReadNoteSummaryAloud(note) },
                                     onEnhanceWithAi = { onEnhanceNoteWithAi(note) },
                                     onEdit = { editingNote = note },
                                     onDelete = { if (note.id.isNotBlank()) onDeleteNote(note.id) }
@@ -936,6 +1120,8 @@ fun VaultSwipeToDeleteContainer(
 fun ExpandableVaultNoteCard(
     note: VaultNote,
     isEnhancing: Boolean,
+    isSpeaking: Boolean = false,
+    onReadAloud: () -> Unit = {},
     onEnhanceWithAi: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -1028,15 +1214,31 @@ fun ExpandableVaultNoteCard(
                     }
                 }
 
-                IconButton(
-                    onClick = { isExpanded = !isExpanded },
-                    modifier = Modifier.testTag("expand_toggle_${note.fileName}")
-                ) {
-                    Icon(
-                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (isExpanded) "Collapse ${note.fileName}" else "Expand ${note.fileName}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onReadAloud,
+                        modifier = Modifier.testTag("speak_note_${note.fileName}")
+                    ) {
+                        Icon(
+                            imageVector = if (isSpeaking) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = if (isSpeaking)
+                                "Stop reading ${note.fileName}"
+                            else
+                                "Read summary of ${note.fileName}",
+                            tint = if (isSpeaking) JarvisRose else accentColor
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { isExpanded = !isExpanded },
+                        modifier = Modifier.testTag("expand_toggle_${note.fileName}")
+                    ) {
+                        Icon(
+                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (isExpanded) "Collapse ${note.fileName}" else "Expand ${note.fileName}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 

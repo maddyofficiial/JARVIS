@@ -17,6 +17,7 @@ import com.example.data.system.PendingActionConfirmation
 import com.example.data.system.PrivacyMode
 import com.example.data.system.SystemHardwareTelemetry
 import com.example.data.system.WallpaperTarget
+import com.example.data.voice.JarvisAudioRecorderAndTts
 import com.google.firebase.ai.type.LiveSession
 import com.google.firebase.ai.type.PublicPreviewAPI
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -64,7 +65,11 @@ data class JarvisUiState(
     val streamingGrounding: List<String> = emptyList(),
     val activeSkillBanner: String? = null,
     val isSpeakingTts: Boolean = false,
+    val speakingNoteId: String? = null,
     val ttsStatusMessage: String? = null,
+    val isRecordingAudio: Boolean = false,
+    val recordingAudioLevel: Float = 0f,
+    val isProcessingVoiceCommand: Boolean = false,
     val isBuildingSkill: Boolean = false,
     val isCompilingInterview: Boolean = false,
     val statusBanner: String? = null,
@@ -97,7 +102,8 @@ class JarvisViewModel(
     private val aiService: JarvisAiService,
     private val currentUserId: String,
     private val geminiService: GeminiService = GeminiService(),
-    private val systemController: JarvisSystemController? = null
+    private val systemController: JarvisSystemController? = null,
+    private val voiceEngine: JarvisAudioRecorderAndTts? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(JarvisUiState())
@@ -183,6 +189,18 @@ class JarvisViewModel(
                     Log.w(TAG, "Failed to seed starter vault foundation", e)
                 }
         }
+        if (voiceEngine != null) {
+            viewModelScope.launch {
+                voiceEngine.audioLevel.collect { level ->
+                    _uiState.update { it.copy(recordingAudioLevel = level) }
+                }
+            }
+            viewModelScope.launch {
+                voiceEngine.isRecording.collect { recording ->
+                    _uiState.update { it.copy(isRecordingAudio = recording) }
+                }
+            }
+        }
     }
 
     fun refreshHardwareTelemetry() {
@@ -208,11 +226,13 @@ class JarvisViewModel(
     }
 
     /**
-     * Universal Immediate Stop Interrupt: halts generation, TTS, Live Voice, Siren, and Cruise Scroll.
+     * Universal Immediate Stop Interrupt: halts generation, AudioRecord, TTS, Live Voice, Siren, and Cruise Scroll.
      */
     fun stopAllActiveWork() {
         activeGenerationJob?.cancel()
         activeGenerationJob = null
+        voiceEngine?.cancelRecording()
+        voiceEngine?.stopSpeaking()
         aiService.stopAudioPlayback()
         systemController?.stopAllSystemJobs()
         disconnectLiveSession()
@@ -220,7 +240,11 @@ class JarvisViewModel(
         _uiState.update {
             it.copy(
                 isGenerating = false,
+                isRecordingAudio = false,
+                isProcessingVoiceCommand = false,
+                recordingAudioLevel = 0f,
                 isSpeakingTts = false,
+                speakingNoteId = null,
                 ttsStatusMessage = null,
                 activeSkillBanner = null,
                 pendingConfirmation = null,
@@ -1036,6 +1060,168 @@ class JarvisViewModel(
         }
     }
 
+    /**
+     * Toggles microphone capture using the Android [android.media.AudioRecord] API.
+     * On first tap: starts capturing 16kHz 16-bit PCM audio.
+     * On second tap: stops capture, encodes a WAV payload, sends it to [GeminiService.processVoiceAudioCommand],
+     * automatically saves a Vault note or triggers a Skill action hands-free, and speaks the response via Android TextToSpeech.
+     */
+    fun toggleAudioRecordVoiceCapture(onSkillTriggered: ((String) -> Unit)? = null) {
+        val engine = voiceEngine
+        if (engine == null) {
+            _uiState.update { it.copy(errorBanner = "Voice engine is unavailable") }
+            return
+        }
+
+        if (_uiState.value.isRecordingAudio) {
+            viewModelScope.launch {
+                _uiState.update {
+                    it.copy(
+                        isRecordingAudio = false,
+                        isProcessingVoiceCommand = true,
+                        statusBanner = "Processing voice input…",
+                        errorBanner = null
+                    )
+                }
+
+                val wavResult = engine.stopRecordingAndBuildWav()
+                val wavBytes = wavResult.getOrElse { err ->
+                    _uiState.update {
+                        it.copy(
+                            isProcessingVoiceCommand = false,
+                            statusBanner = null,
+                            errorBanner = err.localizedMessage ?: "Failed to capture audio"
+                        )
+                    }
+                    return@launch
+                }
+
+                val currentNotes = (vaultNotesState.value as? DataState.Success)?.data.orEmpty()
+                val currentSkills = (skillsState.value as? DataState.Success)?.data.orEmpty()
+
+                geminiService.processVoiceAudioCommand(
+                    wavBytes = wavBytes,
+                    vaultNotes = currentNotes,
+                    skills = currentSkills
+                ).onSuccess { resolution ->
+                    when (resolution.actionType) {
+                        "SAVE_NOTE" -> {
+                            val existing = currentNotes.firstOrNull {
+                                it.fileName.equals(resolution.noteFileName, ignoreCase = true)
+                            }
+                            repository.saveVaultNote(
+                                fileName = resolution.noteFileName,
+                                title = resolution.noteTitle,
+                                category = resolution.noteCategory,
+                                content = resolution.noteContent,
+                                existingNoteId = existing?.id?.ifBlank { null }
+                            )
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingVoiceCommand = false,
+                                    vaultTaskResult = "Saved Note (${resolution.noteFileName}):\n${resolution.noteContent}",
+                                    statusBanner = "Voice saved ${resolution.noteFileName}",
+                                    canUndoDelete = false
+                                )
+                            }
+                            speakMessageWithTts(resolution.spokenResponse)
+                        }
+
+                        "TRIGGER_SKILL" -> {
+                            val cmd = resolution.skillCommand.ifBlank { resolution.transcript }
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingVoiceCommand = false,
+                                    statusBanner = "Voice triggered $cmd",
+                                    canUndoDelete = false
+                                )
+                            }
+                            if (resolution.spokenResponse.isNotBlank()) {
+                                speakMessageWithTts(resolution.spokenResponse)
+                            }
+                            onSkillTriggered?.invoke(cmd)
+                            sendPromptOrSkill(cmd)
+                        }
+
+                        else -> {
+                            val outputText = resolution.spokenResponse.ifBlank { resolution.transcript }
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingVoiceCommand = false,
+                                    vaultTaskResult = outputText,
+                                    statusBanner = "Voice task complete",
+                                    canUndoDelete = false
+                                )
+                            }
+                            speakMessageWithTts(outputText)
+                        }
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isProcessingVoiceCommand = false,
+                            statusBanner = null,
+                            errorBanner = err.localizedMessage ?: "Voice command processing failed"
+                        )
+                    }
+                }
+            }
+        } else {
+            engine.startRecording(viewModelScope)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isRecordingAudio = true,
+                            errorBanner = null,
+                            statusBanner = "Recording voice… Tap Mic again to execute"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isRecordingAudio = false,
+                            errorBanner = err.localizedMessage ?: "Microphone permission required"
+                        )
+                    }
+                }
+        }
+    }
+
+    /**
+     * Summarizes a [VaultNote] via [GeminiService] and reads it aloud using the Android [android.speech.tts.TextToSpeech] engine.
+     */
+    fun readNoteSummaryAloud(note: VaultNote) {
+        if (_uiState.value.speakingNoteId == note.id && _uiState.value.isSpeakingTts) {
+            stopTts()
+            return
+        }
+        refreshHardwareTelemetry()
+        val state = _uiState.value
+        if (state.privacyMode == PrivacyMode.PUBLIC_SAFE) {
+            _uiState.update { it.copy(statusBanner = "Public Mute active — voice output suppressed") }
+            return
+        }
+        if (state.privacyMode == PrivacyMode.HEADPHONES_ONLY && !state.hardwareTelemetry.isHeadsetConnected) {
+            _uiState.update { it.copy(statusBanner = "Connect headphones for voice output in Headphones-Only mode") }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isSpeakingTts = true,
+                    speakingNoteId = note.id,
+                    ttsStatusMessage = "Reading ${note.fileName}…"
+                )
+            }
+            val summaryText = geminiService.summarizeNoteForSpeech(note).getOrElse {
+                "${note.title}. ${note.content.take(350)}"
+            }
+            speakTextViaAndroidTtsEngine(summaryText, noteId = note.id)
+        }
+    }
+
     fun speakMessageWithTts(text: String) {
         refreshHardwareTelemetry()
         val state = _uiState.value
@@ -1047,22 +1233,47 @@ class JarvisViewModel(
             _uiState.update { it.copy(statusBanner = "Connect headphones for voice output in Headphones-Only mode") }
             return
         }
-        viewModelScope.launch {
-            aiService.speakWithGeminiTts(text) { speaking, errorMsg ->
+        speakTextViaAndroidTtsEngine(text, noteId = null)
+    }
+
+    private fun speakTextViaAndroidTtsEngine(text: String, noteId: String?) {
+        val engine = voiceEngine
+        if (engine != null) {
+            engine.speakWithAndroidTts(text) { speaking ->
                 _uiState.update {
                     it.copy(
                         isSpeakingTts = speaking,
-                        ttsStatusMessage = if (speaking) "Voice Active" else null,
-                        errorBanner = errorMsg ?: it.errorBanner
+                        speakingNoteId = if (speaking) noteId else null,
+                        ttsStatusMessage = if (speaking) "Reading aloud…" else null
                     )
+                }
+            }
+        } else {
+            viewModelScope.launch {
+                aiService.speakWithGeminiTts(text) { speaking, errorMsg ->
+                    _uiState.update {
+                        it.copy(
+                            isSpeakingTts = speaking,
+                            speakingNoteId = if (speaking) noteId else null,
+                            ttsStatusMessage = if (speaking) "Voice Active" else null,
+                            errorBanner = errorMsg ?: it.errorBanner
+                        )
+                    }
                 }
             }
         }
     }
 
     fun stopTts() {
+        voiceEngine?.stopSpeaking()
         aiService.stopAudioPlayback()
-        _uiState.update { it.copy(isSpeakingTts = false, ttsStatusMessage = null) }
+        _uiState.update {
+            it.copy(
+                isSpeakingTts = false,
+                speakingNoteId = null,
+                ttsStatusMessage = null
+            )
+        }
     }
 
     @OptIn(PublicPreviewAPI::class)
@@ -1221,6 +1432,7 @@ class JarvisViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        voiceEngine?.release()
         aiService.stopAudioPlayback()
         systemController?.stopAllSystemJobs()
         disconnectLiveSession()

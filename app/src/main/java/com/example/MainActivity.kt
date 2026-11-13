@@ -83,6 +83,7 @@ import com.example.data.auth.UserAuthManager
 import com.example.data.repository.JarvisVaultRepository
 import com.example.data.system.JarvisSystemController
 import com.example.data.system.PendingActionConfirmation
+import com.example.data.voice.JarvisAudioRecorderAndTts
 import com.example.ui.auth.AuthScreen
 import com.example.ui.screens.EngineScreen
 import com.example.ui.screens.LiveVoiceScreen
@@ -173,7 +174,8 @@ fun JarvisAuthenticatedShell(
                     repository = JarvisVaultRepository(db),
                     aiService = JarvisAiService(app),
                     currentUserId = currentUserId,
-                    systemController = JarvisSystemController(app)
+                    systemController = JarvisSystemController(app),
+                    voiceEngine = JarvisAudioRecorderAndTts(app)
                 )
             }
         }
@@ -206,6 +208,8 @@ fun JarvisAuthenticatedShell(
     val configuration = LocalConfiguration.current
     val isExpandedScreen = configuration.screenWidthDp >= 600
     val isAnyTaskActive = uiState.isGenerating ||
+        uiState.isRecordingAudio ||
+        uiState.isProcessingVoiceCommand ||
         uiState.isSpeakingTts ||
         uiState.isLiveConnected ||
         uiState.hardwareTelemetry.isSirenActive ||
@@ -432,7 +436,10 @@ fun JarvisAuthenticatedShell(
                             onSpeakText = viewModel::speakMessageWithTts,
                             onStopTts = viewModel::stopTts,
                             onClearHistory = viewModel::clearTerminalHistory,
-                            onNavigateToVault = { selectedTabIndex = JarvisTab.VAULT.ordinal }
+                            onNavigateToVault = { selectedTabIndex = JarvisTab.VAULT.ordinal },
+                            onToggleAudioRecordVoice = {
+                                viewModel.toggleAudioRecordVoiceCapture()
+                            }
                         )
                     }
                     JarvisTab.VAULT -> {
@@ -455,7 +462,15 @@ fun JarvisAuthenticatedShell(
                             onRunBusinessTask = viewModel::generateVaultBusinessTask,
                             onClearBusinessTaskResult = viewModel::clearVaultTaskResult,
                             onSearchQueryChange = viewModel::setVaultSearchQuery,
-                            onSortOrderChange = viewModel::setVaultSortOrder
+                            onSortOrderChange = viewModel::setVaultSortOrder,
+                            onToggleAudioRecordVoice = {
+                                viewModel.toggleAudioRecordVoiceCapture {
+                                    selectedTabIndex = JarvisTab.ENGINE.ordinal
+                                }
+                            },
+                            onReadNoteSummaryAloud = viewModel::readNoteSummaryAloud,
+                            onSpeakText = viewModel::speakMessageWithTts,
+                            onStopTts = viewModel::stopTts
                         )
                     }
                     JarvisTab.SKILLS -> {

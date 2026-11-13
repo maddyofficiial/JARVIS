@@ -92,7 +92,8 @@ fun EngineScreen(
     onSpeakText: (String) -> Unit,
     onStopTts: () -> Unit,
     onClearHistory: () -> Unit,
-    onNavigateToVault: () -> Unit
+    onNavigateToVault: () -> Unit,
+    onToggleAudioRecordVoice: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var promptInput by remember { mutableStateOf("") }
@@ -101,35 +102,12 @@ fun EngineScreen(
     val messages = (chatState as? DataState.Success)?.data.orEmpty()
     val skills = (skillsState as? DataState.Success)?.data.orEmpty()
 
-    val speechRecognizerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val spoken = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-            if (!spoken.isNullOrBlank()) {
-                promptInput = if (promptInput.isBlank()) spoken else "$promptInput $spoken"
-            }
-        }
-    }
-
-    val launchVoiceDictation = {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "J.A.R.V.I.S.")
-        }
-        try {
-            speechRecognizerLauncher.launch(intent)
-        } catch (e: Exception) {
-            promptInput = "/plan-day"
-        }
-    }
-
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) {
-        launchVoiceDictation()
+    ) { granted ->
+        if (granted) {
+            onToggleAudioRecordVoice()
+        }
     }
 
     LaunchedEffect(messages.size, uiState.streamingText) {
@@ -401,23 +379,37 @@ fun EngineScreen(
                             Manifest.permission.RECORD_AUDIO
                         ) == PackageManager.PERMISSION_GRANTED
                         if (hasPerm) {
-                            launchVoiceDictation()
+                            onToggleAudioRecordVoice()
                         } else {
                             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
+                    enabled = !uiState.isProcessingVoiceCommand,
                     colors = IconButtonDefaults.iconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.secondary
+                        containerColor = if (uiState.isRecordingAudio)
+                            MaterialTheme.colorScheme.error
+                        else
+                            MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = if (uiState.isRecordingAudio)
+                            MaterialTheme.colorScheme.onError
+                        else
+                            MaterialTheme.colorScheme.secondary
                     ),
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("wispr_voice_dictate_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Mic,
-                        contentDescription = "Voice Input"
-                    )
+                    if (uiState.isProcessingVoiceCommand) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (uiState.isRecordingAudio) Icons.Default.Stop else Icons.Default.Mic,
+                            contentDescription = if (uiState.isRecordingAudio) "Stop Recording" else "Voice Input"
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(8.dp))
