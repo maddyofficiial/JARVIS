@@ -663,21 +663,59 @@ class JarvisAnimationManager {
                     center = pt
                 )
             }
+
+            // 5b. 3D Rotating Hexagonal Quantum Crown & Orbital Energy Particles
+            val hexVertices = (0 until 6).map { idx ->
+                val hexAngle = (idx * 60f * PI.toFloat() / 180f) - phaseRadians * 1.1f
+                val hexR = coreScale * 1.18f
+                Offset(
+                    x = cx + hexR * cos(hexAngle),
+                    y = cy + hexR * sin(hexAngle) * (0.78f + 0.22f * cos(phaseRadians * 0.7f))
+                )
+            }
+            for (idx in hexVertices.indices) {
+                val next = hexVertices[(idx + 1) % hexVertices.size]
+                drawLine(
+                    color = smoothedSecondaryColor.copy(alpha = 0.72f),
+                    start = hexVertices[idx],
+                    end = next,
+                    strokeWidth = 2.1f,
+                    cap = StrokeCap.Round
+                )
+                drawCircle(
+                    color = smoothedSecondaryColor,
+                    radius = 3.2f,
+                    center = hexVertices[idx]
+                )
+            }
+
+            // Orbital Plasma Particles
+            for (orbIdx in 0 until 8) {
+                val orbAngle = phaseRadians * (1.8f + (orbIdx % 3) * 0.4f) + orbIdx * (PI.toFloat() / 4f)
+                val orbDist = outerRadius * (0.62f + 0.26f * sin(phaseRadians + orbIdx))
+                val px = cx + orbDist * cos(orbAngle)
+                val py = cy + orbDist * sin(orbAngle)
+                drawCircle(
+                    color = if (orbIdx % 2 == 0) smoothedSecondaryColor.copy(alpha = 0.88f) else smoothedPrimaryColor.copy(alpha = 0.88f),
+                    radius = 2.6f + smoothedLiveMicAmplitude * 2.2f,
+                    center = Offset(px, py)
+                )
+            }
         }
 
-        // 6. Inner Volumetric Energy Nucleus
+        // 6. Inner Volumetric Quantum Plasma Energy Nucleus
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.95f),
+                    Color.White.copy(alpha = 0.98f),
                     smoothedPrimaryColor.copy(alpha = smoothedGlowAlpha),
-                    smoothedSecondaryColor.copy(alpha = smoothedGlowAlpha * 0.35f),
+                    smoothedSecondaryColor.copy(alpha = smoothedGlowAlpha * 0.52f),
                     Color.Transparent
                 ),
                 center = Offset(cx, cy),
-                radius = coreScale * 0.62f
+                radius = coreScale * 0.72f
             ),
-            radius = coreScale * 0.62f,
+            radius = coreScale * 0.72f,
             center = Offset(cx, cy)
         )
     }

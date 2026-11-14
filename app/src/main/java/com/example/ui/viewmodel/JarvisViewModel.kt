@@ -7,15 +7,20 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.GeminiService
 import com.example.data.ai.JarvisAiService
 import com.example.data.ai.VaultIntelligenceBrief
+import com.example.data.local.CachedVoiceCommandEntity
+import com.example.data.local.TaskExecutionHistoryEntity
 import com.example.data.model.ChatMessage
 import com.example.data.model.JarvisEngineMode
 import com.example.data.model.Skill
 import com.example.data.model.VaultNote
 import com.example.data.repository.JarvisVaultRepository
 import com.example.data.system.ActionRiskLevel
+import com.example.data.system.BatteryHealthUsageSnapshot
 import com.example.data.system.BiometricSecurityState
 import com.example.data.system.JarvisAccessibilityService
 import com.example.data.system.JarvisAdvancedCapabilitiesEngine
+import com.example.data.system.JarvisBatteryHealthService
+import com.example.data.system.JarvisBatteryMonitorBus
 import com.example.data.system.JarvisBiometricAuthManager
 import com.example.data.system.JarvisDeepDiagnosticReport
 import com.example.data.system.JarvisSystemController
@@ -114,10 +119,11 @@ data class JarvisUiState(
     val isRunningVaultTask: Boolean = false,
     val requestOpenNewNoteDialog: Boolean = false,
     val lastKeywordTriggerLabel: String? = null,
-    // System, Privacy, Confirmation Gate, 3D Visuals, Deep Telemetry & Wallpaper Studio state
+    // System, Privacy, Confirmation Gate, 3D Visuals, Deep Telemetry, Battery Health & Wallpaper Studio state
     val visualEffectsMode: VisualEffectsMode = VisualEffectsMode.HIGH,
     val hardwareTelemetry: SystemHardwareTelemetry = SystemHardwareTelemetry(),
     val deepDiagnostics: JarvisDeepDiagnosticReport = JarvisDeepDiagnosticReport(),
+    val batteryHealthSnapshot: BatteryHealthUsageSnapshot = BatteryHealthUsageSnapshot(),
     val privacyMode: PrivacyMode = PrivacyMode.PRIVATE,
     val pendingConfirmation: PendingActionConfirmation? = null,
     val isApplyingWallpaper: Boolean = false,
@@ -142,6 +148,24 @@ class JarvisViewModel(
 
     private val _uiState = MutableStateFlow(JarvisUiState())
     val uiState: StateFlow<JarvisUiState> = _uiState.asStateFlow()
+
+    val cachedVoiceCommandsState: StateFlow<List<CachedVoiceCommandEntity>> = repository
+        .observeTopCachedVoiceCommands(limit = 14)
+        .catch { emit(emptyList()) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    val recentTaskHistoryState: StateFlow<List<TaskExecutionHistoryEntity>> = repository
+        .observeRecentTaskHistory(userId = currentUserId, limit = 20)
+        .catch { emit(emptyList()) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
 
     val vaultNotesState: StateFlow<DataState<List<VaultNote>>> = repository.observeVaultNotes(currentUserId)
         .map<List<VaultNote>, DataState<List<VaultNote>>> { DataState.Success(it) }
@@ -230,8 +254,12 @@ class JarvisViewModel(
                 }
             }
         }
-        // Auto-start Always-On "Jarvis" Wake Service when microphone permission is granted
+        // Start Battery Health & Usage Service + Always-On "Jarvis" Wake Service
         appContext?.let { ctx ->
+            JarvisBatteryHealthService.startService(ctx)
+            JarvisBatteryMonitorBus.updateSnapshot(
+                JarvisBatteryHealthService.inspectBatteryHealthAndUsage(ctx)
+            )
             val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
                 ctx,
                 android.Manifest.permission.RECORD_AUDIO
@@ -243,6 +271,21 @@ class JarvisViewModel(
             }
         }
         viewModelScope.launch {
+            JarvisBatteryMonitorBus.snapshot.collect { snap ->
+                _uiState.update { it.copy(batteryHealthSnapshot = snap) }
+            }
+        }
+        viewModelScope.launch {
+            JarvisBatteryMonitorBus.lowBatteryAdvisoryEvent.collect { advisory ->
+                if (!advisory.isNullOrBlank()) {
+                    JarvisBatteryMonitorBus.consumeLowBatteryAdvisory()
+                    _uiState.update { it.copy(statusBanner = advisory) }
+                    speakMessageWithTts(advisory)
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.seedCriticalCachedVoiceCommandsIfEmpty()
             repository.ensureStarterFoundationSeeded()
                 .onFailure { e ->
                     Log.w(TAG, "Failed to seed starter vault foundation", e)
@@ -565,10 +608,17 @@ class JarvisViewModel(
     fun refreshHardwareTelemetry() {
         val controller = systemController ?: return
         val diag = advancedEngine?.collectDeepDiagnostics() ?: _uiState.value.deepDiagnostics
+        val batterySnap = appContext?.let { ctx ->
+            val snap = JarvisBatteryHealthService.inspectBatteryHealthAndUsage(ctx)
+            JarvisBatteryMonitorBus.updateSnapshot(snap)
+            snap
+        } ?: _uiState.value.batteryHealthSnapshot
+
         _uiState.update {
             it.copy(
                 hardwareTelemetry = controller.readTelemetry(),
-                deepDiagnostics = diag
+                deepDiagnostics = diag,
+                batteryHealthSnapshot = batterySnap
             )
         }
         syncVoiceBiometricState()
@@ -583,6 +633,230 @@ class JarvisViewModel(
                 JarvisWakeForegroundService.startService(ctx)
             }
         }
+    }
+
+    private fun logVoiceCommandToRoomCache(
+        spokenOrTypedCommand: String,
+        actionCategory: String,
+        resultSummary: String,
+        executionStatus: String = "SUCCESS",
+        canonicalCommand: String = spokenOrTypedCommand,
+        executedOffline: Boolean = !(systemController?.isNetworkOnline() ?: true),
+        latencyMs: Long = 14L,
+        isPinnedCritical: Boolean = false
+    ) {
+        val batteryPct = _uiState.value.batteryHealthSnapshot.levelPercent
+        viewModelScope.launch {
+            repository.recordVoiceCommandAndTaskHistory(
+                userId = currentUserId,
+                spokenOrTypedCommand = spokenOrTypedCommand,
+                actionCategory = actionCategory,
+                executionStatus = executionStatus,
+                resultSummary = resultSummary,
+                canonicalCommand = canonicalCommand,
+                executedOffline = executedOffline,
+                latencyMs = latencyMs,
+                batteryLevelAtRun = batteryPct,
+                isPinnedCritical = isPinnedCritical
+            )
+        }
+    }
+
+    fun executeCachedCommandFromRoom(cached: CachedVoiceCommandEntity) {
+        val startMs = System.currentTimeMillis()
+        val isOnline = systemController?.isNetworkOnline() ?: true
+        val triggered = executeKeywordTrigger(cached.canonicalCommand)
+        if (!triggered) {
+            if (!isOnline && cached.cachedSpokenResponse.isNotBlank()) {
+                val msg = "[Room Offline Recall · ${cached.displayPhrase}] ${cached.cachedSpokenResponse}"
+                _uiState.update {
+                    it.copy(
+                        lastKeywordTriggerLabel = "Room Cache: ${cached.displayPhrase}",
+                        statusBanner = msg,
+                        canUndoDelete = false
+                    )
+                }
+                logVoiceCommandToRoomCache(
+                    spokenOrTypedCommand = cached.displayPhrase,
+                    actionCategory = cached.actionCategory,
+                    resultSummary = cached.cachedSpokenResponse,
+                    executionStatus = "CACHED_OFFLINE",
+                    canonicalCommand = cached.canonicalCommand,
+                    executedOffline = true,
+                    latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(2L),
+                    isPinnedCritical = cached.isPinnedCritical
+                )
+                speakMessageWithTts(cached.cachedSpokenResponse)
+            } else {
+                sendPromptOrSkill(cached.canonicalCommand)
+            }
+        }
+    }
+
+    fun clearLocalTaskHistory() {
+        viewModelScope.launch {
+            repository.clearLocalTaskHistory(currentUserId)
+            _uiState.update {
+                it.copy(statusBanner = "Cleared local Room task execution history")
+            }
+        }
+    }
+
+    /**
+     * AI Intent & System Handler: Reports device battery health, current draw (mA), voltage, temperature,
+     * and estimated remaining runtime, or activates J.A.R.V.I.S. Power-Saving Mode when battery is low.
+     */
+    fun reportBatteryPowerStatusWithAi(enablePowerSaver: Boolean = false) {
+        val startMs = System.currentTimeMillis()
+        refreshHardwareTelemetry()
+        if (enablePowerSaver) {
+            toggleJarvisPowerSavingMode(enable = true)
+            return
+        }
+
+        val snap = _uiState.value.batteryHealthSnapshot
+        val isOnline = systemController?.isNetworkOnline() ?: true
+
+        viewModelScope.launch {
+            val aiAdvisory = if (isOnline) {
+                geminiService.generateAiBatteryPowerAdvisory(snap).getOrElse {
+                    JarvisBatteryHealthService.buildSpokenPowerStatusReport(snap)
+                }
+            } else {
+                JarvisBatteryHealthService.buildSpokenPowerStatusReport(snap)
+            }
+
+            val suggestionsBlock = snap.powerSavingSuggestions.joinToString("\n") { "  • $it" }
+            val markdownCard = buildString {
+                appendLine("🔋 **J.A.R.V.I.S. BATTERY HEALTH & POWER TELEMETRY**")
+                appendLine("• **Charge & Status**: ${snap.levelPercent}% (${snap.statusLabel} · ${snap.powerSourceLabel})")
+                appendLine("• **Battery Health**: ${snap.healthConditionLabel} (${snap.technology} · ~${snap.chargeCounterMah} mAh remaining)")
+                appendLine("• **Current & Drain Rate**: ${snap.currentNowMilliamps} mA (Avg ${snap.averageCurrentMilliamps} mA · ~${snap.estimatedDrainPercentPerHour}%/hr · ${snap.formattedRemainingTime})")
+                appendLine("• **Thermal & Voltage**: ${snap.temperatureCelsius}°C · ${snap.voltageMillivolts} mV")
+                appendLine("• **Power-Saving Mode**: ${if (snap.isJarvisPowerSaverActive || snap.isSystemBatterySaverOn) "ACTIVE (30fps HUD + Optimized Brightness)" else "STANDBY"}")
+                appendLine("• **AI Power Recommendations**:")
+                appendLine(suggestionsBlock)
+                appendLine()
+                append(aiAdvisory)
+            }
+
+            repository.addChatMessage(
+                role = "model",
+                content = markdownCard,
+                modelUsed = if (isOnline) "BATTERY_AI" else "OFFLINE_BATTERY"
+            )
+
+            logVoiceCommandToRoomCache(
+                spokenOrTypedCommand = "Jarvis battery status",
+                actionCategory = "BATTERY_POWER",
+                resultSummary = aiAdvisory,
+                executionStatus = if (isOnline) "SUCCESS" else "CACHED_OFFLINE",
+                canonicalCommand = "battery status",
+                executedOffline = !isOnline,
+                latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(5L),
+                isPinnedCritical = true
+            )
+
+            _uiState.update {
+                it.copy(
+                    lastKeywordTriggerLabel = "Battery AI: ${snap.levelPercent}% (${snap.healthConditionLabel})",
+                    statusBanner = aiAdvisory,
+                    canUndoDelete = false
+                )
+            }
+            speakMessageWithTts(aiAdvisory)
+        }
+    }
+
+    /**
+     * Toggles J.A.R.V.I.S. Power-Saving Mode: throttles 3D HUD animations to 30fps (`VisualEffectsMode.BATTERY_SAVER`),
+     * dims screen brightness to 25%, disables Torch/Siren drains, and updates [JarvisBatteryHealthService].
+     */
+    fun toggleJarvisPowerSavingMode(enable: Boolean = !_uiState.value.batteryHealthSnapshot.isJarvisPowerSaverActive) {
+        val startMs = System.currentTimeMillis()
+        JarvisBatteryHealthService.setJarvisPowerSaverActive(enable, appContext)
+        if (enable) {
+            systemController?.toggleTorch(false)
+            systemController?.setRingerModeByVoice("VIBRATE")
+            advancedEngine?.adjustScreenBrightnessOrOpenSettings(25)
+            setVisualEffectsMode(VisualEffectsMode.BATTERY_SAVER)
+        } else {
+            setVisualEffectsMode(VisualEffectsMode.HIGH)
+        }
+        refreshHardwareTelemetry()
+        val snap = _uiState.value.batteryHealthSnapshot
+        val spoken = if (enable) {
+            "Power-Saving Mode activated at ${snap.levelPercent} percent battery. 3D HUD throttled to 30 frames per second, brightness dimmed to 25 percent, and background drains disabled."
+        } else {
+            "Power-Saving Mode disengaged. Full 60 frames per second 3D HUD rendering restored."
+        }
+        logVoiceCommandToRoomCache(
+            spokenOrTypedCommand = if (enable) "Activate power saving mode" else "Disable power saving mode",
+            actionCategory = "BATTERY_POWER",
+            resultSummary = spoken,
+            executionStatus = "SUCCESS",
+            canonicalCommand = if (enable) "activate power saving mode" else "disable power saving mode",
+            latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(4L),
+            isPinnedCritical = true
+        )
+        _uiState.update {
+            it.copy(
+                lastKeywordTriggerLabel = if (enable) "Power Saver: ON" else "Power Saver: OFF",
+                statusBanner = spoken,
+                canUndoDelete = false
+            )
+        }
+        speakMessageWithTts(spoken)
+    }
+
+    fun openSystemBatterySaverSettings() {
+        val ctx = appContext ?: return
+        val opened = JarvisBatteryHealthService.openSystemBatterySaverSettings(ctx)
+        _uiState.update {
+            it.copy(
+                statusBanner = if (opened) "Opened Android System Battery Saver Settings" else "Battery Saver settings unavailable"
+            )
+        }
+    }
+
+    /**
+     * Proactively closes high-drain background apps via [JarvisBatteryHealthService.closeHighDrainBackgroundApps]
+     * (`ActivityManager.killBackgroundProcesses`) to extend session longevity, updates the Recharts telemetry
+     * snapshot, caches the command in Room, and vocalizes the longevity gain.
+     */
+    fun optimizePowerAndCloseHighDrainApps(targetPackageOrAppName: String? = null) {
+        val startMs = System.currentTimeMillis()
+        val ctx = appContext ?: return
+        val spokenSummary = JarvisBatteryHealthService.closeHighDrainBackgroundApps(ctx, targetPackageOrAppName)
+        refreshHardwareTelemetry()
+        val snap = _uiState.value.batteryHealthSnapshot
+
+        viewModelScope.launch {
+            repository.addChatMessage(
+                role = "model",
+                content = "⚡ **POWER OPTIMIZATION & BACKGROUND APP KILLER**\n• $spokenSummary\n• **Current Battery**: ${snap.levelPercent}% (${snap.currentNowMilliamps}mA · ~${snap.estimatedDrainPercentPerHour}%/hr · ${snap.formattedRemainingTime})",
+                modelUsed = "POWER_OPTIMIZER"
+            )
+        }
+
+        logVoiceCommandToRoomCache(
+            spokenOrTypedCommand = if (targetPackageOrAppName.isNullOrBlank()) "Optimize battery and close background apps" else "Close background app $targetPackageOrAppName",
+            actionCategory = "POWER_OPTIMIZER",
+            resultSummary = spokenSummary,
+            executionStatus = "SUCCESS",
+            canonicalCommand = "optimize battery",
+            latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(4L),
+            isPinnedCritical = true
+        )
+
+        _uiState.update {
+            it.copy(
+                lastKeywordTriggerLabel = "Power Optimizer: Background Apps Closed",
+                statusBanner = spokenSummary,
+                canUndoDelete = false
+            )
+        }
+        speakMessageWithTts(spokenSummary)
     }
 
     fun cyclePrivacyMode() {
@@ -683,14 +957,15 @@ class JarvisViewModel(
 
     /**
      * Evaluates deterministic keyword triggers (apps, social deep-links, screenshots, unlock,
-     * voice confirmations, speaker enrollment, notes, Vault search, and Stop/Ruko interrupts)
-     * from voice or text input and executes the action immediately.
+     * voice confirmations, speaker enrollment, notes, Vault search, battery/power-saving, and Stop/Ruko interrupts)
+     * from voice or text input, caches the command in the local Room database, and executes the action immediately.
      */
     fun executeKeywordTrigger(
         rawPhrase: String,
         onNavigateToVault: (() -> Unit)? = null,
         onNavigateToEngine: (() -> Unit)? = null
     ): Boolean {
+        val startMs = System.currentTimeMillis()
         val matched = KeywordTriggerRouter.matchKeywordTrigger(rawPhrase) ?: return false
         when (matched) {
             is KeywordTriggerAction.StopAll -> {
@@ -722,6 +997,13 @@ class JarvisViewModel(
                         canUndoDelete = false
                     )
                 }
+                logVoiceCommandToRoomCache(
+                    spokenOrTypedCommand = rawPhrase,
+                    actionCategory = "SYSTEM_NAV",
+                    resultSummary = msg,
+                    latencyMs = System.currentTimeMillis() - startMs,
+                    isPinnedCritical = true
+                )
                 speakMessageWithTts(msg)
             }
 
@@ -737,6 +1019,12 @@ class JarvisViewModel(
                         canUndoDelete = false
                     )
                 }
+                logVoiceCommandToRoomCache(
+                    spokenOrTypedCommand = rawPhrase,
+                    actionCategory = "SYSTEM_NAV",
+                    resultSummary = res,
+                    latencyMs = System.currentTimeMillis() - startMs
+                )
                 speakMessageWithTts(res)
             }
 
@@ -769,6 +1057,13 @@ class JarvisViewModel(
                         canUndoDelete = false
                     )
                 }
+                logVoiceCommandToRoomCache(
+                    spokenOrTypedCommand = rawPhrase,
+                    actionCategory = "APP_LAUNCH",
+                    resultSummary = msg,
+                    latencyMs = System.currentTimeMillis() - startMs,
+                    isPinnedCritical = matched.subAction == "OPEN"
+                )
                 speakMessageWithTts(msg)
             }
 
@@ -799,17 +1094,26 @@ class JarvisViewModel(
                         canUndoDelete = false
                     )
                 }
+                logVoiceCommandToRoomCache(
+                    spokenOrTypedCommand = rawPhrase,
+                    actionCategory = "SYSTEM_NAV",
+                    resultSummary = msg,
+                    latencyMs = System.currentTimeMillis() - startMs
+                )
                 speakMessageWithTts(msg)
             }
 
             is KeywordTriggerAction.SetVolumeOrRinger -> {
                 if (matched.volumePercent != null) {
                     setSystemVolume(matched.volumePercent)
-                    speakMessageWithTts("Volume set to ${matched.volumePercent} percent.")
+                    val msg = "Volume set to ${matched.volumePercent} percent."
+                    logVoiceCommandToRoomCache(rawPhrase, "HARDWARE", msg, latencyMs = System.currentTimeMillis() - startMs)
+                    speakMessageWithTts(msg)
                 } else if (matched.ringerMode != null) {
                     val res = systemController?.setRingerModeByVoice(matched.ringerMode)?.getOrNull()
                         ?: "Updated ringer mode."
                     _uiState.update { it.copy(statusBanner = res) }
+                    logVoiceCommandToRoomCache(rawPhrase, "HARDWARE", res, latencyMs = System.currentTimeMillis() - startMs)
                     speakMessageWithTts(res)
                 }
             }
@@ -827,6 +1131,7 @@ class JarvisViewModel(
                         canUndoDelete = false
                     )
                 }
+                logVoiceCommandToRoomCache(rawPhrase, "COMMS", msg, latencyMs = System.currentTimeMillis() - startMs)
                 speakMessageWithTts(msg)
             }
 
@@ -868,6 +1173,7 @@ class JarvisViewModel(
                         canUndoDelete = false
                     )
                 }
+                logVoiceCommandToRoomCache(rawPhrase, "COMMS", msg, latencyMs = System.currentTimeMillis() - startMs)
                 speakMessageWithTts(msg)
             }
 
@@ -882,6 +1188,7 @@ class JarvisViewModel(
                         )
                     }
                     onNavigateToVault?.invoke()
+                    logVoiceCommandToRoomCache(rawPhrase, "VAULT", "Opening new note editor.")
                     speakMessageWithTts("Opening new note editor.")
                 } else {
                     saveVaultNote(
@@ -898,6 +1205,7 @@ class JarvisViewModel(
                         )
                     }
                     onNavigateToVault?.invoke()
+                    logVoiceCommandToRoomCache(rawPhrase, "VAULT", "Created note ${matched.title}.")
                     speakMessageWithTts("Created note ${matched.title}.")
                 }
             }
@@ -915,9 +1223,9 @@ class JarvisViewModel(
                     )
                 }
                 onNavigateToVault?.invoke()
-                speakMessageWithTts(
-                    if (matched.query.isBlank()) "Vault search ready." else "Searching Vault for ${matched.query}."
-                )
+                val spoken = if (matched.query.isBlank()) "Vault search ready." else "Searching Vault for ${matched.query}."
+                logVoiceCommandToRoomCache(rawPhrase, "VAULT", spoken)
+                speakMessageWithTts(spoken)
             }
 
             is KeywordTriggerAction.ClearVaultSearch -> {
@@ -950,6 +1258,7 @@ class JarvisViewModel(
                         canUndoDelete = false
                     )
                 }
+                logVoiceCommandToRoomCache(rawPhrase, "HARDWARE", msg, isPinnedCritical = true)
                 speakMessageWithTts(msg)
             }
 
@@ -981,6 +1290,7 @@ class JarvisViewModel(
                         canUndoDelete = false
                     )
                 }
+                logVoiceCommandToRoomCache(rawPhrase, "COMMS", msg)
                 speakMessageWithTts(msg)
             }
 
@@ -997,6 +1307,14 @@ class JarvisViewModel(
                     )
                 }
                 speakMessageWithTts("Yes boss, system online and ready.")
+            }
+
+            is KeywordTriggerAction.QueryBatteryOrPowerSaving -> {
+                reportBatteryPowerStatusWithAi(enablePowerSaver = matched.enablePowerSaver)
+            }
+
+            is KeywordTriggerAction.OptimizePowerAndCloseDrainApps -> {
+                optimizePowerAndCloseHighDrainApps(matched.targetAppName.takeIf { it.isNotBlank() })
             }
 
             is KeywordTriggerAction.RunSystemDiagnosticReport -> {
@@ -1029,6 +1347,7 @@ class JarvisViewModel(
 
             is KeywordTriggerAction.RunProtocol -> {
                 runSystemProtocol(matched.protocolName)
+                logVoiceCommandToRoomCache(rawPhrase, "PROTOCOL", "Running ${matched.protocolName}.")
                 speakMessageWithTts("Running ${matched.protocolName}.")
             }
 
@@ -1575,17 +1894,34 @@ class JarvisViewModel(
                 repository.incrementSkillRunCount(matchedSkill.id)
             }
 
+            val startElapsedMs = android.os.SystemClock.elapsedRealtime()
             val systemExecutionNote = runCatching { executeLocalSystemSkillIfMatched(trimmed) }.getOrNull()
 
-            // Offline deterministic fallback when device has no internet connection
+            // Offline deterministic fallback when device has no internet connection (checks Room CachedVoiceCommandEntity first)
             val isDeviceOnline = systemController?.isNetworkOnline() ?: true
             if (!isDeviceOnline) {
-                val offlineResponse = systemExecutionNote ?: buildOfflineVaultFallback(trimmed, currentNotes, matchedSkill)
+                val cachedRoomCmd = runCatching { repository.lookupCachedVoiceCommand(trimmed) }.getOrNull()
+                val cachedReply = cachedRoomCmd?.cachedSpokenResponse?.takeIf { it.isNotBlank() }?.let {
+                    "[Room Offline Recall · Hit #${cachedRoomCmd.hitCount + 1}] $it"
+                }
+                val offlineResponse = systemExecutionNote
+                    ?: cachedReply
+                    ?: buildOfflineVaultFallback(trimmed, currentNotes, matchedSkill)
                 repository.addChatMessage(
                     role = "model",
                     content = offlineResponse,
                     modelUsed = "OFFLINE",
                     skillCommand = matchedSkill?.command.orEmpty()
+                )
+                logVoiceCommandToRoomCache(
+                    spokenOrTypedCommand = trimmed,
+                    actionCategory = cachedRoomCmd?.actionCategory ?: matchedSkill?.command ?: "OFFLINE_RECALL",
+                    resultSummary = offlineResponse.take(240),
+                    executionStatus = "CACHED_OFFLINE",
+                    canonicalCommand = cachedRoomCmd?.canonicalCommand ?: matchedSkill?.command ?: trimmed,
+                    executedOffline = true,
+                    latencyMs = (android.os.SystemClock.elapsedRealtime() - startElapsedMs).coerceAtLeast(1L),
+                    isPinnedCritical = cachedRoomCmd?.isPinnedCritical ?: true
                 )
                 _uiState.update {
                     it.copy(
@@ -1668,6 +2004,17 @@ class JarvisViewModel(
                     groundingSummary = finalGrounding.joinToString("\n")
                 )
 
+                logVoiceCommandToRoomCache(
+                    spokenOrTypedCommand = trimmed,
+                    actionCategory = matchedSkill?.command ?: if (!systemExecutionNote.isNullOrBlank()) "SYSTEM_SKILL" else "AI_PROMPT",
+                    resultSummary = completeContent.take(240),
+                    executionStatus = "SUCCESS",
+                    canonicalCommand = matchedSkill?.command ?: trimmed,
+                    executedOffline = false,
+                    latencyMs = (android.os.SystemClock.elapsedRealtime() - startElapsedMs).coerceAtLeast(1L),
+                    isPinnedCritical = !systemExecutionNote.isNullOrBlank() || matchedSkill != null
+                )
+
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
@@ -1680,6 +2027,16 @@ class JarvisViewModel(
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Jarvis generation timed out", e)
+                logVoiceCommandToRoomCache(
+                    spokenOrTypedCommand = trimmed,
+                    actionCategory = matchedSkill?.command ?: "AI_PROMPT",
+                    resultSummary = "Request timed out",
+                    executionStatus = "TIMEOUT",
+                    canonicalCommand = matchedSkill?.command ?: trimmed,
+                    executedOffline = false,
+                    latencyMs = (android.os.SystemClock.elapsedRealtime() - startElapsedMs).coerceAtLeast(1L),
+                    isPinnedCritical = false
+                )
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
@@ -1691,12 +2048,26 @@ class JarvisViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Jarvis generation failed", e)
-                val fallback = systemExecutionNote ?: buildOfflineVaultFallback(trimmed, currentNotes, matchedSkill)
+                val cachedRoomCmd = runCatching { repository.lookupCachedVoiceCommand(trimmed) }.getOrNull()
+                val cachedReply = cachedRoomCmd?.cachedSpokenResponse?.takeIf { it.isNotBlank() }
+                val fallback = systemExecutionNote
+                    ?: cachedReply
+                    ?: buildOfflineVaultFallback(trimmed, currentNotes, matchedSkill)
                 repository.addChatMessage(
                     role = "model",
                     content = fallback,
                     modelUsed = "LOCAL",
                     skillCommand = matchedSkill?.command.orEmpty()
+                )
+                logVoiceCommandToRoomCache(
+                    spokenOrTypedCommand = trimmed,
+                    actionCategory = cachedRoomCmd?.actionCategory ?: matchedSkill?.command ?: "LOCAL_FALLBACK",
+                    resultSummary = fallback.take(240),
+                    executionStatus = "FALLBACK",
+                    canonicalCommand = cachedRoomCmd?.canonicalCommand ?: matchedSkill?.command ?: trimmed,
+                    executedOffline = true,
+                    latencyMs = (android.os.SystemClock.elapsedRealtime() - startElapsedMs).coerceAtLeast(1L),
+                    isPinnedCritical = true
                 )
                 _uiState.update {
                     it.copy(
@@ -2261,7 +2632,26 @@ class JarvisViewModel(
                                     canUndoDelete = false
                                 )
                             }
+                            logVoiceCommandToRoomCache(
+                                spokenOrTypedCommand = resolution.transcript.ifBlank { "wake unlock" },
+                                actionCategory = "WAKE_UNLOCK",
+                                resultSummary = msg
+                            )
                             speakMessageWithTts(resolution.spokenResponse.ifBlank { msg })
+                        }
+
+                        "REPORT_BATTERY_OR_POWER_SAVER" -> {
+                            val wantPowerSaver = resolution.appSubAction.equals("POWER_SAVER", ignoreCase = true) ||
+                                resolution.transcript.contains("power sav", ignoreCase = true) ||
+                                resolution.transcript.contains("battery sav", ignoreCase = true) ||
+                                resolution.transcript.contains("save battery", ignoreCase = true)
+                            _uiState.update { it.copy(isProcessingVoiceCommand = false) }
+                            reportBatteryPowerStatusWithAi(enablePowerSaver = wantPowerSaver)
+                        }
+
+                        "OPTIMIZE_POWER_AND_APPS" -> {
+                            _uiState.update { it.copy(isProcessingVoiceCommand = false) }
+                            optimizePowerAndCloseHighDrainApps(resolution.targetApp.takeIf { it.isNotBlank() })
                         }
 
                         "CREATE_NEW_NOTE" -> {
@@ -2377,6 +2767,11 @@ class JarvisViewModel(
                                     role = "model",
                                     content = outputText,
                                     modelUsed = _uiState.value.activeModelUsedLabel
+                                )
+                                logVoiceCommandToRoomCache(
+                                    spokenOrTypedCommand = resolution.transcript,
+                                    actionCategory = resolution.actionType.ifBlank { "VOICE_AI" },
+                                    resultSummary = outputText.take(240)
                                 )
                             }
                             speakMessageWithTts(outputText)

@@ -266,6 +266,8 @@ fun JarvisAuthenticatedShell(
     val vaultState by viewModel.vaultNotesState.collectAsStateWithLifecycle()
     val skillsState by viewModel.skillsState.collectAsStateWithLifecycle()
     val chatState by viewModel.chatMessagesState.collectAsStateWithLifecycle()
+    val cachedVoiceCommands by viewModel.cachedVoiceCommandsState.collectAsStateWithLifecycle()
+    val recentTaskHistory by viewModel.recentTaskHistoryState.collectAsStateWithLifecycle()
 
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     val selectedTab = JarvisTab.entries[selectedTabIndex]
@@ -533,6 +535,8 @@ fun JarvisAuthenticatedShell(
                             chatState = chatState,
                             skillsState = skillsState,
                             vaultState = vaultState,
+                            cachedVoiceCommands = cachedVoiceCommands,
+                            recentTaskHistory = recentTaskHistory,
                             onSelectEngineMode = viewModel::setEngineMode,
                             onToggleSearchGrounding = viewModel::toggleSearchGrounding,
                             onToggleMapsGrounding = viewModel::toggleMapsGrounding,
@@ -581,7 +585,22 @@ fun JarvisAuthenticatedShell(
                             },
                             onToggleVaultBiometricGate = {
                                 viewModel.toggleVaultBiometricGate(context)
-                            }
+                            },
+                            onReportBatteryPowerWithAi = {
+                                viewModel.reportBatteryPowerStatusWithAi(enablePowerSaver = false)
+                            },
+                            onOptimizeAndCloseHighDrainApps = { pkg ->
+                                viewModel.optimizePowerAndCloseHighDrainApps(pkg)
+                            },
+                            onTogglePowerSavingMode = {
+                                val nextSave = uiState.visualEffectsMode != com.example.ui.components.VisualEffectsMode.BATTERY_SAVER
+                                viewModel.toggleJarvisPowerSavingMode(enable = nextSave)
+                            },
+                            onOpenSystemBatterySaverSettings = viewModel::openSystemBatterySaverSettings,
+                            onExecuteCachedCommand = { cmd ->
+                                viewModel.executeCachedCommandFromRoom(cmd)
+                            },
+                            onClearTaskHistory = viewModel::clearLocalTaskHistory
                         )
                     }
                     JarvisTab.VAULT -> {

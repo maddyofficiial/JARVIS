@@ -54,8 +54,7 @@ data class VoiceActionResolution(
  * content generation, structured executive briefings, note enhancement, and
  * multimodal hands-free voice command processing (`AudioRecord` WAV -> App Launch / Deep Action /
  * Screenshot / Unlock / Note / Skill / Search) with automatic multi-model fallback across
- * `gemini-3.8-flash`, `gemini-4-argon`, `gemini-3.1-flash-lite`, `gemini-2.5-flash`,
- * `gemini-2.5-pro`, and `gemini-2.0-flash`.
+ * `gemini-3.8-flash`, `gemini-3.5-flash-lite`, and `gemini-4-argon`.
  */
 class GeminiService {
 
@@ -81,6 +80,8 @@ class GeminiService {
                 "actionType" to Schema.enumeration(
                     values = listOf(
                         "OPEN_APP_OR_DEEP_ACTION",
+                        "REPORT_BATTERY_OR_POWER_SAVER",
+                        "OPTIMIZE_POWER_AND_APPS",
                         "TAKE_SCREENSHOT",
                         "WAKE_UNLOCK",
                         "SLEEP_STOP",
@@ -93,7 +94,7 @@ class GeminiService {
                         "TASK_RESPONSE",
                         "IGNORE_SIDE_TALK"
                     ),
-                    description = "OPEN_APP_OR_DEEP_ACTION for opening apps or performing actions inside WhatsApp, Instagram, Facebook, YouTube, Spotify, Settings, or any phone app; TAKE_SCREENSHOT for taking a screenshot; WAKE_UNLOCK for waking or unlocking phone; SLEEP_STOP for 'Jarvis stop' or 'chup'; CONFIRM_ACTION for confirming; CANCEL_ACTION for cancelling; CREATE_NEW_NOTE, SEARCH_VAULT, SAVE_NOTE, TRIGGER_SKILL, TASK_RESPONSE, or IGNORE_SIDE_TALK when user is talking to someone else"
+                    description = "OPEN_APP_OR_DEEP_ACTION for opening apps or performing actions inside WhatsApp, Instagram, Facebook, YouTube, Spotify, Settings, or any phone app; REPORT_BATTERY_OR_POWER_SAVER for reporting device battery health, power status, current draw, or suggesting/enabling power-saving modes when battery is low; OPTIMIZE_POWER_AND_APPS for closing high-drain background apps and optimizing battery longevity; TAKE_SCREENSHOT for taking a screenshot; WAKE_UNLOCK for waking or unlocking phone; SLEEP_STOP for 'Jarvis stop' or 'chup'; CONFIRM_ACTION for confirming; CANCEL_ACTION for cancelling; CREATE_NEW_NOTE, SEARCH_VAULT, SAVE_NOTE, TRIGGER_SKILL, TASK_RESPONSE, or IGNORE_SIDE_TALK when user is talking to someone else"
                 ),
                 "targetApp" to Schema.string(description = "App name when actionType is OPEN_APP_OR_DEEP_ACTION (e.g. instagram, whatsapp, facebook, youtube, spotify, camera, settings, chrome, maps)"),
                 "appSubAction" to Schema.string(description = "Sub-action inside the app: OPEN, SEARCH, MESSAGE, STORY, REELS, or PLAY"),
@@ -141,7 +142,7 @@ class GeminiService {
 
         for ((index, candidateModelName) in chain.withIndex()) {
             try {
-                val useThinking = highThinking && index == 0 && candidateModelName == "gemini-4-carbon"
+                val useThinking = highThinking && index == 0 && (candidateModelName == "gemini-3.8-flash" || candidateModelName == "gemini-4-argon")
                 val config = generationConfig {
                     if (schema != null) {
                         responseMimeType = "application/json"
@@ -412,7 +413,7 @@ class GeminiService {
         wavBytes: ByteArray,
         vaultNotes: List<VaultNote>,
         skills: List<Skill>,
-        preferredModelName: String = "gemini-2.5-flash"
+        preferredModelName: String = "gemini-3.8-flash"
     ): Result<VoiceActionResolution> {
         return try {
             val compactVaultSummary = vaultNotes.take(6).joinToString(" | ") { "${it.fileName}: ${it.title}" }
@@ -426,6 +427,8 @@ class GeminiService {
                 appendLine("2. Set `isAddressedToJarvis`: true (unless clearly background noise with no speech).")
                 appendLine("3. Determine `actionType`:")
                 appendLine("   - `OPEN_APP_OR_DEEP_ACTION`: opening any app (WhatsApp, Instagram, Facebook, YouTube, Spotify, Settings, etc.), opening a contact's chat ('<name> ki chat khol' -> targetApp='whatsapp', appSubAction='SEARCH', targetQuery='<clean contact name ONLY, e.g. Sonu Bhaiya>'), sending a message ('<name> ko msg kr ki <text>' -> targetApp='whatsapp', appSubAction='MESSAGE', targetQuery='<clean contact name>', messageText='<text>'), or scrolling ('scroll down'/'scroll up').")
+                appendLine("   - `REPORT_BATTERY_OR_POWER_SAVER`: if user asks about battery status, battery health, power usage, charge percentage, remaining battery time, or asks to enable power saving / battery saver mode (set appSubAction='POWER_SAVER' if enabling power saver, or 'STATUS' if reporting status).")
+                appendLine("   - `OPTIMIZE_POWER_AND_APPS`: if user asks to optimize battery/power, close high-drain background apps, boost battery longevity, or kill background apps.")
                 appendLine("   - `TAKE_SCREENSHOT`: if user says 'screenshot le', 'ss le', 'take screenshot', 'screen capture'.")
                 appendLine("   - `WAKE_UNLOCK`: if user asks to wake or unlock the phone.")
                 appendLine("   - `SLEEP_STOP`: if user says 'Jarvis stop', 'ruko', 'chup ho jao'.")
@@ -442,7 +445,7 @@ class GeminiService {
             }
 
             val (response, usedModel) = generateWithModelFallbackChain(
-                preferredModelName = "gemini-2.5-flash",
+                preferredModelName = preferredModelName,
                 schema = voiceActionSchema,
                 timeoutMs = 12_000L
             ) { model ->
@@ -475,6 +478,7 @@ class GeminiService {
                 "spokenResponse",
                 when (actionType) {
                     "OPEN_APP_OR_DEEP_ACTION" -> "Opening $targetApp."
+                    "REPORT_BATTERY_OR_POWER_SAVER" -> "Checking device power status and battery health."
                     "TAKE_SCREENSHOT" -> "Taking screenshot."
                     "WAKE_UNLOCK" -> "Waking screen."
                     "CREATE_NEW_NOTE", "SAVE_NOTE" -> "Saved note to $normalizedFileName."
@@ -511,6 +515,42 @@ class GeminiService {
     }
 
     /**
+     * Generates an AI-grounded device power status & battery health advisory using live
+     * [com.example.data.system.BatteryHealthUsageSnapshot] telemetry, suggesting power-saving modes
+     * when the battery is low or current draw is elevated.
+     */
+    suspend fun generateAiBatteryPowerAdvisory(
+        snapshot: com.example.data.system.BatteryHealthUsageSnapshot
+    ): Result<String> {
+        val localSpokenFallback = com.example.data.system.JarvisBatteryHealthService.buildSpokenPowerStatusReport(snapshot)
+        return try {
+            val prompt = buildString {
+                appendLine("You are J.A.R.V.I.S. Report the device's live battery health and power usage status in 2 concise, spoken-friendly sentences (English/Hinglish).")
+                appendLine("Live Telemetry:")
+                appendLine("- Battery Level: ${snapshot.levelPercent}% (${snapshot.statusLabel})")
+                appendLine("- Health: ${snapshot.healthConditionLabel} (${snapshot.technology})")
+                appendLine("- Power Source: ${snapshot.powerSourceLabel}")
+                appendLine("- Temperature: ${snapshot.temperatureCelsius}°C | Voltage: ${snapshot.voltageMillivolts}mV")
+                appendLine("- Current Draw: ${snapshot.currentNowMilliamps}mA | Est. Drain: ${snapshot.estimatedDrainPercentPerHour}%/hr | ${snapshot.formattedRemainingTime}")
+                appendLine("- Low Battery Alert: ${snapshot.isLowBatteryAlert} | Power Saver Active: ${snapshot.isJarvisPowerSaverActive || snapshot.isSystemBatterySaverOn}")
+                appendLine("If battery is <= 30% or not charging with high draw, explicitly suggest enabling Power-Saving Mode (30fps HUD throttling + 25% brightness + vibrate mode).")
+            }
+            val (response, _) = generateWithModelFallbackChain(
+                preferredModelName = "gemini-3.8-flash",
+                timeoutMs = 9_000L
+            ) { model ->
+                model.generateContent(prompt)
+            }
+            val text = response.text?.trim().orEmpty()
+            Result.success(text.ifBlank { localSpokenFallback })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.success(localSpokenFallback)
+        }
+    }
+
+    /**
      * Generates a concise 2-sentence spoken summary of a [VaultNote] for Android TextToSpeech readout.
      */
     suspend fun summarizeNoteForSpeech(note: VaultNote): Result<String> {
@@ -522,7 +562,7 @@ class GeminiService {
                 appendLine(note.content)
             }
             val (response, _) = generateWithModelFallbackChain(
-                preferredModelName = "gemini-3.1-flash-lite",
+                preferredModelName = "gemini-3.5-flash-lite",
                 timeoutMs = 20_000L
             ) { model ->
                 model.generateContent(prompt)

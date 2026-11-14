@@ -64,6 +64,8 @@ sealed interface KeywordTriggerAction {
     data class AdjustBrightness(val percent: Int) : KeywordTriggerAction
     data object TriggerSosEmergency : KeywordTriggerAction
     data class DirectWhatsAppNumber(val phoneDigits: String, val messageText: String = "") : KeywordTriggerAction
+    data class QueryBatteryOrPowerSaving(val enablePowerSaver: Boolean = false) : KeywordTriggerAction
+    data class OptimizePowerAndCloseDrainApps(val targetAppName: String = "") : KeywordTriggerAction
     data class RunProtocol(val protocolName: String) : KeywordTriggerAction
     data class TriggerSkill(val command: String) : KeywordTriggerAction
 }
@@ -72,7 +74,7 @@ sealed interface KeywordTriggerAction {
  * Deterministic keyword-trigger router for English, Hindi, and Hinglish voice and text input.
  * Immediately detects phrases for app launching & deep actions (WhatsApp, Instagram, Facebook,
  * YouTube, Spotify, Settings, any app), screenshots, phone wake/unlock, voice confirmations,
- * owner voice enrollment, notes, Vault search, and Stop/Mute interrupts both online and offline.
+ * owner voice enrollment, notes, Vault search, power optimization, and Stop/Mute interrupts both online and offline.
  */
 object KeywordTriggerRouter {
 
@@ -131,6 +133,51 @@ object KeywordTriggerRouter {
         }
         if (lower in cancelPhrases) {
             return KeywordTriggerAction.CancelPendingAction
+        }
+
+        // 2a. Proactive Power Optimization & High-Drain Background App Killer
+        if (lower.contains("optimize battery") ||
+            lower.contains("optimize power") ||
+            lower.contains("power optimization") ||
+            lower.contains("close background app") ||
+            lower.contains("kill background app") ||
+            lower.contains("close high drain") ||
+            lower.contains("high drain app") ||
+            lower.contains("background apps band") ||
+            lower.contains("background app band") ||
+            lower.contains("extend session") ||
+            lower.contains("extend battery") ||
+            lower.contains("clean background")
+        ) {
+            return KeywordTriggerAction.OptimizePowerAndCloseDrainApps()
+        }
+
+        // 2b. Battery Health, Power Status & Power-Saving Mode AI Intent
+        if (lower.contains("power saving") ||
+            lower.contains("power saver") ||
+            lower.contains("battery saver") ||
+            lower.contains("save battery") ||
+            lower.contains("save power") ||
+            lower.contains("low battery mode") ||
+            lower.contains("battery bacha") ||
+            lower.contains("power save")
+        ) {
+            return KeywordTriggerAction.QueryBatteryOrPowerSaving(enablePowerSaver = true)
+        }
+        if (lower.contains("battery status") ||
+            lower.contains("battery health") ||
+            lower.contains("power status") ||
+            lower.contains("battery report") ||
+            lower.contains("battery usage") ||
+            lower.contains("power usage") ||
+            lower.contains("battery kitni") ||
+            lower.contains("charge kitna") ||
+            lower.contains("how much battery") ||
+            lower.contains("check battery") ||
+            lower == "battery" ||
+            lower == "power"
+        ) {
+            return KeywordTriggerAction.QueryBatteryOrPowerSaving(enablePowerSaver = false)
         }
 
         // 2b. Advanced System Diagnostics, Thermal, RAM, Storage, Network Speed, Timer, Pomodoro, Clipboard, Brightness, SOS

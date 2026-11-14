@@ -35,6 +35,40 @@ data class ChatMessageEntity(
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
+/**
+ * Local Room entity caching critical 'Jarvis' voice commands for fast recall and zero-latency
+ * offline execution of common tasks (apps, battery/power status, hardware toggles, navigation, timers).
+ */
+@Entity(tableName = "cached_voice_commands")
+data class CachedVoiceCommandEntity(
+    @PrimaryKey val normalizedCommandKey: String,
+    val displayPhrase: String,
+    val actionCategory: String,
+    val canonicalCommand: String,
+    val cachedSpokenResponse: String,
+    val hitCount: Int = 1,
+    val isPinnedCritical: Boolean = false,
+    val lastUsedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Local Room entity persisting 'Jarvis' voice & system task execution history with status,
+ * offline/online badge, latency, and battery level at execution time.
+ */
+@Entity(tableName = "task_execution_history")
+data class TaskExecutionHistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val userId: String,
+    val spokenOrTypedCommand: String,
+    val actionCategory: String,
+    val executionStatus: String,
+    val resultSummary: String,
+    val executedOffline: Boolean = false,
+    val latencyMs: Long = 0L,
+    val batteryLevelAtRun: Int = 100,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 @Dao
 interface JarvisVaultLocalDao {
     @Query("SELECT * FROM vault_notes_local WHERE userId = :userId ORDER BY updatedAtMs DESC")
@@ -63,11 +97,58 @@ interface JarvisVaultLocalDao {
 
     @Query("DELETE FROM chat_history_local WHERE userId = :userId")
     suspend fun clearChatHistoryForUser(userId: String)
+
+    // --- CACHED VOICE COMMANDS (ROOM FAST RECALL & OFFLINE EXECUTION) ---
+
+    @Query("SELECT * FROM cached_voice_commands ORDER BY isPinnedCritical DESC, hitCount DESC, lastUsedAtMs DESC LIMIT :limit")
+    fun observeTopCachedVoiceCommands(limit: Int = 16): Flow<List<CachedVoiceCommandEntity>>
+
+    @Query("SELECT * FROM cached_voice_commands WHERE normalizedCommandKey = :normalizedKey LIMIT 1")
+    suspend fun findCachedVoiceCommand(normalizedKey: String): CachedVoiceCommandEntity?
+
+    @Query(
+        "SELECT * FROM cached_voice_commands " +
+            "WHERE normalizedCommandKey LIKE '%' || :query || '%' OR displayPhrase LIKE '%' || :query || '%' " +
+            "ORDER BY isPinnedCritical DESC, hitCount DESC LIMIT 10"
+    )
+    suspend fun searchCachedVoiceCommands(query: String): List<CachedVoiceCommandEntity>
+
+    @Query("SELECT COUNT(*) FROM cached_voice_commands")
+    suspend fun countCachedVoiceCommands(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedVoiceCommand(command: CachedVoiceCommandEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedVoiceCommands(commands: List<CachedVoiceCommandEntity>)
+
+    @Query(
+        "UPDATE cached_voice_commands " +
+            "SET hitCount = hitCount + 1, lastUsedAtMs = :timestampMs " +
+            "WHERE normalizedCommandKey = :normalizedKey"
+    )
+    suspend fun incrementCachedCommandHit(normalizedKey: String, timestampMs: Long = System.currentTimeMillis())
+
+    // --- TASK EXECUTION HISTORY (ROOM AUDIT & FAST REPLAY) ---
+
+    @Query("SELECT * FROM task_execution_history WHERE userId = :userId ORDER BY timestampMs DESC LIMIT :limit")
+    fun observeRecentTaskHistory(userId: String, limit: Int = 25): Flow<List<TaskExecutionHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTaskHistory(entry: TaskExecutionHistoryEntity)
+
+    @Query("DELETE FROM task_execution_history WHERE userId = :userId")
+    suspend fun clearTaskHistoryForUser(userId: String)
 }
 
 @Database(
-    entities = [VaultNoteEntity::class, ChatMessageEntity::class],
-    version = 1,
+    entities = [
+        VaultNoteEntity::class,
+        ChatMessageEntity::class,
+        CachedVoiceCommandEntity::class,
+        TaskExecutionHistoryEntity::class
+    ],
+    version = 2,
     exportSchema = false
 )
 abstract class JarvisLocalDatabase : RoomDatabase() {

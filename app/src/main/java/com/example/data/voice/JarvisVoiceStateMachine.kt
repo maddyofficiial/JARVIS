@@ -178,7 +178,8 @@ object JarvisVoiceStateMachine {
     /**
      * Called when TTS or synthesized speech output starts.
      * Immediately mutes/blocks microphone capture to prevent acoustic feedback loops.
-     * Returns `false` if this exact text was already spoken within the last 2.2 seconds (deduplication).
+     * Also blocks local TTS if a Gemini Live Duplex audio session is already active,
+     * and suppresses overlapping utterances within 2.5 seconds so two voices never speak at once.
      */
     fun onSpeechOutputStarted(spokenText: String): Boolean {
         synchronized(lock) {
@@ -188,9 +189,15 @@ object JarvisVoiceStateMachine {
             val nowMs = SystemClock.elapsedRealtime()
             val current = _snapshot.value
 
-            // Deduplicate identical consecutive TTS utterances within 2.2s
-            if (current.lastSpokenTextHash == textHash && (nowMs - current.lastSpokenTimestampMs) < 2200L) {
-                Log.d(TAG, "Suppressed duplicate TTS utterance within 2.2s window")
+            // Never play local Android TTS over an active Gemini Live Duplex audio stream
+            if (current.state == VoiceSessionState.LIVE_DUPLEX_SESSION) {
+                Log.d(TAG, "Suppressed local TTS because LIVE_DUPLEX_SESSION audio is active")
+                return false
+            }
+
+            // Deduplicate identical consecutive TTS utterances within 2.8s
+            if (current.lastSpokenTextHash == textHash && (nowMs - current.lastSpokenTimestampMs) < 2800L) {
+                Log.d(TAG, "Suppressed duplicate TTS utterance within 2.8s window")
                 return false
             }
 

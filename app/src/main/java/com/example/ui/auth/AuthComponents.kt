@@ -216,31 +216,31 @@ fun AuthScreen(
                 verticalArrangement = Arrangement.Center
             ) {
                 Jarvis3DFuturisticLogo(
-                    modifier = Modifier.size(208.dp),
+                    modifier = Modifier.size(220.dp),
                     coreState = JarvisCoreState.STANDBY,
-                    audioLevel = 0.22f
+                    audioLevel = 0.28f
                 )
 
                 Spacer(modifier = Modifier.height(22.dp))
 
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = JarvisCyan.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, JarvisCyan.copy(alpha = 0.45f))
+                    shape = RoundedCornerShape(10.dp),
+                    color = JarvisCyan.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, JarvisCyan.copy(alpha = 0.55f))
                 ) {
                     Text(
-                        text = "3D HOLOGRAPHIC VOICE OS",
+                        text = "QUANTUM 3D HOLOGRAPHIC VOICE OS · GEMINI 3.8 / 4",
                         style = MaterialTheme.typography.labelSmall,
                         color = JarvisCyan,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = "J.A.R.V.I.S.",
+                    text = "J.A.R.V.I.S. MK-IX",
                     style = MaterialTheme.typography.headlineLarge,
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onBackground,
@@ -250,7 +250,7 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Text(
-                    text = "Voice Wake · Speaker Lock · Multi-Model AI",
+                    text = "Autonomous MCP Brain · 24D Speaker Lock · Recharts Power Hub",
                     style = MaterialTheme.typography.labelMedium,
                     textAlign = TextAlign.Center,
                     color = JarvisEmerald

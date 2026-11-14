@@ -2,9 +2,11 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.local.CachedVoiceCommandEntity
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.JarvisLocalDatabase
 import com.example.data.local.JarvisVaultLocalDao
+import com.example.data.local.TaskExecutionHistoryEntity
 import com.example.data.local.VaultNoteEntity
 import com.example.data.model.ChatMessage
 import com.example.data.model.Skill
@@ -21,6 +23,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
@@ -507,6 +510,215 @@ class JarvisVaultRepository(
                     requiredFiles = skill.requiredFiles
                 ).getOrThrow()
             }
+        }
+        seedCriticalCachedVoiceCommandsIfEmpty()
+    }
+
+    // --- ROOM LOCAL VOICE COMMAND CACHE & TASK EXECUTION HISTORY ---
+
+    fun normalizeVoiceCommandKey(rawPhrase: String): String {
+        return rawPhrase
+            .trim()
+            .lowercase()
+            .replace(Regex("^(hey|hi|ok|oye|hello|sun|suno|bhai)?\\s*(jarvis|jarves|jarviz|javis|जार्विस)[,:\\s-]*"), "")
+            .replace(Regex("[^a-z0-9\\s/]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    fun observeTopCachedVoiceCommands(limit: Int = 16): Flow<List<CachedVoiceCommandEntity>> {
+        return localDao?.observeTopCachedVoiceCommands(limit) ?: emptyFlow()
+    }
+
+    fun observeRecentTaskHistory(userId: String = requireUserId(), limit: Int = 25): Flow<List<TaskExecutionHistoryEntity>> {
+        return localDao?.observeRecentTaskHistory(userId, limit) ?: emptyFlow()
+    }
+
+    suspend fun lookupCachedVoiceCommand(rawPhrase: String): CachedVoiceCommandEntity? {
+        val dao = localDao ?: return null
+        val key = normalizeVoiceCommandKey(rawPhrase)
+        if (key.isBlank()) return null
+        val exact = runCatching { dao.findCachedVoiceCommand(key) }.getOrNull()
+        if (exact != null) return exact
+        return runCatching {
+            dao.searchCachedVoiceCommands(key).firstOrNull { candidate ->
+                candidate.normalizedCommandKey == key ||
+                    key.contains(candidate.normalizedCommandKey) ||
+                    candidate.normalizedCommandKey.contains(key)
+            }
+        }.getOrNull()
+    }
+
+    suspend fun recordVoiceCommandAndTaskHistory(
+        userId: String,
+        spokenOrTypedCommand: String,
+        actionCategory: String,
+        executionStatus: String,
+        resultSummary: String,
+        canonicalCommand: String = spokenOrTypedCommand,
+        executedOffline: Boolean = false,
+        latencyMs: Long = 12L,
+        batteryLevelAtRun: Int = 100,
+        isPinnedCritical: Boolean = false
+    ) {
+        val dao = localDao ?: return
+        val normalizedKey = normalizeVoiceCommandKey(spokenOrTypedCommand)
+        if (normalizedKey.isNotBlank()) {
+            runCatching {
+                val existing = dao.findCachedVoiceCommand(normalizedKey)
+                if (existing != null) {
+                    dao.upsertCachedVoiceCommand(
+                        existing.copy(
+                            cachedSpokenResponse = resultSummary.take(400),
+                            hitCount = existing.hitCount + 1,
+                            lastUsedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                } else {
+                    dao.upsertCachedVoiceCommand(
+                        CachedVoiceCommandEntity(
+                            normalizedCommandKey = normalizedKey,
+                            displayPhrase = spokenOrTypedCommand.trim().take(80),
+                            actionCategory = actionCategory,
+                            canonicalCommand = canonicalCommand.trim().take(120),
+                            cachedSpokenResponse = resultSummary.take(400),
+                            hitCount = 1,
+                            isPinnedCritical = isPinnedCritical,
+                            lastUsedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
+        runCatching {
+            dao.insertTaskHistory(
+                TaskExecutionHistoryEntity(
+                    userId = userId,
+                    spokenOrTypedCommand = spokenOrTypedCommand.trim().take(120),
+                    actionCategory = actionCategory,
+                    executionStatus = executionStatus,
+                    resultSummary = resultSummary.take(400),
+                    executedOffline = executedOffline,
+                    latencyMs = latencyMs.coerceAtLeast(1L),
+                    batteryLevelAtRun = batteryLevelAtRun.coerceIn(0, 100),
+                    timestampMs = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun clearLocalTaskHistory(userId: String) {
+        runCatching { localDao?.clearTaskHistoryForUser(userId) }
+    }
+
+    suspend fun seedCriticalCachedVoiceCommandsIfEmpty() {
+        val dao = localDao ?: return
+        runCatching {
+            if (dao.countCachedVoiceCommands() > 0) return
+            val now = System.currentTimeMillis()
+            val criticalSeeds = listOf(
+                CachedVoiceCommandEntity(
+                    normalizedCommandKey = "battery status",
+                    displayPhrase = "Jarvis battery status",
+                    actionCategory = "BATTERY_POWER",
+                    canonicalCommand = "battery status",
+                    cachedSpokenResponse = "Checking real-time battery health, current draw, and power status.",
+                    hitCount = 5,
+                    isPinnedCritical = true,
+                    lastUsedAtMs = now
+                ),
+                CachedVoiceCommandEntity(
+                    normalizedCommandKey = "activate power saving mode",
+                    displayPhrase = "Activate Power Saving Mode",
+                    actionCategory = "BATTERY_POWER",
+                    canonicalCommand = "activate power saving mode",
+                    cachedSpokenResponse = "Power-Saving Mode engaged: 3D HUD throttled to 30fps and brightness dimmed to 25%.",
+                    hitCount = 5,
+                    isPinnedCritical = true,
+                    lastUsedAtMs = now - 1000L
+                ),
+                CachedVoiceCommandEntity(
+                    normalizedCommandKey = "open whatsapp",
+                    displayPhrase = "Open WhatsApp",
+                    actionCategory = "APP_LAUNCH",
+                    canonicalCommand = "Open WhatsApp",
+                    cachedSpokenResponse = "Opening WhatsApp.",
+                    hitCount = 4,
+                    isPinnedCritical = true,
+                    lastUsedAtMs = now - 2000L
+                ),
+                CachedVoiceCommandEntity(
+                    normalizedCommandKey = "open instagram",
+                    displayPhrase = "Open Instagram",
+                    actionCategory = "APP_LAUNCH",
+                    canonicalCommand = "Open Instagram",
+                    cachedSpokenResponse = "Opening Instagram.",
+                    hitCount = 4,
+                    isPinnedCritical = true,
+                    lastUsedAtMs = now - 3000L
+                ),
+                CachedVoiceCommandEntity(
+                    normalizedCommandKey = "take screenshot",
+                    displayPhrase = "Take Screenshot",
+                    actionCategory = "SYSTEM_NAV",
+                    canonicalCommand = "Take screenshot",
+                    cachedSpokenResponse = "Capturing system screenshot.",
+                    hitCount = 3,
+                    isPinnedCritical = true,
+                    lastUsedAtMs = now - 4000L
+                ),
+                CachedVoiceCommandEntity(
+                    normalizedCommandKey = "flashlight on",
+                    displayPhrase = "Flashlight On",
+                    actionCategory = "HARDWARE",
+                    canonicalCommand = "Flashlight on",
+                    cachedSpokenResponse = "Flashlight enabled.",
+                    hitCount = 3,
+                    isPinnedCritical = true,
+                    lastUsedAtMs = now - 5000L
+                ),
+                CachedVoiceCommandEntity(
+                    normalizedCommandKey = "phone silent kr",
+                    displayPhrase = "Phone Silent Kr",
+                    actionCategory = "HARDWARE",
+                    canonicalCommand = "Phone silent kr",
+                    cachedSpokenResponse = "Ringer set to silent/vibrate mode.",
+                    hitCount = 3,
+                    isPinnedCritical = true,
+                    lastUsedAtMs = now - 6000L
+                ),
+                CachedVoiceCommandEntity(
+                    normalizedCommandKey = "jarvis system report",
+                    displayPhrase = "Jarvis System Report",
+                    actionCategory = "DIAGNOSTICS",
+                    canonicalCommand = "Jarvis system report",
+                    cachedSpokenResponse = "Running full cybernetic hardware, thermal, RAM, and battery diagnostic report.",
+                    hitCount = 3,
+                    isPinnedCritical = true,
+                    lastUsedAtMs = now - 7000L
+                ),
+                CachedVoiceCommandEntity(
+                    normalizedCommandKey = "scroll down",
+                    displayPhrase = "Scroll Down",
+                    actionCategory = "SYSTEM_NAV",
+                    canonicalCommand = "Scroll down",
+                    cachedSpokenResponse = "Scrolling down on active screen.",
+                    hitCount = 2,
+                    isPinnedCritical = true,
+                    lastUsedAtMs = now - 8000L
+                ),
+                CachedVoiceCommandEntity(
+                    normalizedCommandKey = "create new note",
+                    displayPhrase = "Create New Note",
+                    actionCategory = "VAULT",
+                    canonicalCommand = "Create new note",
+                    cachedSpokenResponse = "Opening new Vault note editor.",
+                    hitCount = 2,
+                    isPinnedCritical = true,
+                    lastUsedAtMs = now - 9000L
+                )
+            )
+            dao.upsertCachedVoiceCommands(criticalSeeds)
         }
     }
 }

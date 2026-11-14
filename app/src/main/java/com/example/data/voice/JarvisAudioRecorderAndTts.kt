@@ -60,79 +60,16 @@ class JarvisAudioRecorderAndTts(
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
-    private var ttsEngine: TextToSpeech? = null
-    private var isTtsReady = false
-    private var pendingSpeechText: String? = null
     private var speechStateCallback: ((Boolean) -> Unit)? = null
 
     val voiceBiometricManager = JarvisVoiceBiometricManager(context)
 
     init {
-        initTextToSpeech()
+        SharedJarvisMaleTtsCoordinator.ensureInitialized(context.applicationContext)
     }
 
     private fun initTextToSpeech() {
-        runCatching {
-            ttsEngine = TextToSpeech(context.applicationContext) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    isTtsReady = true
-                    ttsEngine?.language = Locale.UK
-                    // Explicitly select a Male voice from installed Android TTS voices so it never defaults to female
-                    runCatching {
-                        val availableVoices = ttsEngine?.voices.orEmpty()
-                        val maleVoice = availableVoices.firstOrNull { v ->
-                            v.locale.language.equals("en", ignoreCase = true) &&
-                                (v.name.contains("male", ignoreCase = true) ||
-                                    v.name.contains("iom", ignoreCase = true) ||
-                                    v.name.contains("gbd", ignoreCase = true) ||
-                                    v.name.contains("gba", ignoreCase = true) ||
-                                    v.name.contains("ind", ignoreCase = true) ||
-                                    v.name.contains("en-gb-x-rjs", ignoreCase = true) ||
-                                    v.name.contains("en-us-x-iom", ignoreCase = true))
-                        }
-                        if (maleVoice != null) {
-                            ttsEngine?.voice = maleVoice
-                        }
-                    }
-                    ttsEngine?.setSpeechRate(1.05f)
-                    ttsEngine?.setPitch(0.82f) // Deep male J.A.R.V.I.S. vocal resonance
-                    ttsEngine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {
-                            _isSpeaking.value = true
-                            speechStateCallback?.invoke(true)
-                        }
-
-                        override fun onDone(utteranceId: String?) {
-                            _isSpeaking.value = false
-                            JarvisVoiceStateMachine.onSpeechOutputFinished()
-                            speechStateCallback?.invoke(false)
-                        }
-
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            _isSpeaking.value = false
-                            JarvisVoiceStateMachine.onSpeechOutputFinished()
-                            speechStateCallback?.invoke(false)
-                        }
-
-                        override fun onError(utteranceId: String?, errorCode: Int) {
-                            _isSpeaking.value = false
-                            JarvisVoiceStateMachine.onSpeechOutputFinished()
-                            speechStateCallback?.invoke(false)
-                        }
-                    })
-                    val queued = pendingSpeechText
-                    if (!queued.isNullOrBlank()) {
-                        pendingSpeechText = null
-                        speakInternal(queued)
-                    }
-                } else {
-                    Log.w(TAG, "Android TextToSpeech initialization returned status: $status")
-                }
-            }
-        }.onFailure { e ->
-            Log.w(TAG, "TextToSpeech unavailable in current environment", e)
-        }
+        SharedJarvisMaleTtsCoordinator.ensureInitialized(context.applicationContext)
     }
 
     fun hasRecordPermission(): Boolean {
@@ -448,9 +385,8 @@ class JarvisAudioRecorderAndTts(
     }
 
     /**
-     * Reads out note summaries, executive briefs, or skill responses using the Android [TextToSpeech] engine.
-     * Coordinates with [JarvisVoiceStateMachine] to suppress duplicate utterances and pause any open
-     * microphone stream so Jarvis never hears its own voice.
+     * Reads out note summaries, executive briefs, or skill responses using the process-wide
+     * [SharedJarvisMaleTtsCoordinator] so two TTS engines or a female background voice can never overlap.
      */
     fun speakWithAndroidTts(
         text: String,
@@ -471,37 +407,17 @@ class JarvisAudioRecorderAndTts(
             cancelRecording()
         }
         speechStateCallback = onStateChanged
-
-        if (!isTtsReady || ttsEngine == null) {
-            pendingSpeechText = cleaned
-            _isSpeaking.value = true
-            onStateChanged?.invoke(true)
-            initTextToSpeech()
-            return
-        }
-
-        speakInternal(cleaned)
-    }
-
-    private fun speakInternal(cleanedText: String) {
-        val engine = ttsEngine ?: return
-        val utteranceId = "jarvis_tts_${UUID.randomUUID()}"
-        val params = Bundle().apply {
-            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
-        }
-        _isSpeaking.value = true
-        speechStateCallback?.invoke(true)
-        val result = engine.speak(cleanedText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
-        if (result == TextToSpeech.ERROR) {
-            _isSpeaking.value = false
-            JarvisVoiceStateMachine.onSpeechOutputFinished()
-            speechStateCallback?.invoke(false)
+        SharedJarvisMaleTtsCoordinator.speakExclusiveMaleJarvis(
+            appContext = context.applicationContext,
+            cleanedText = cleaned
+        ) { speaking ->
+            _isSpeaking.value = speaking
+            speechStateCallback?.invoke(speaking)
         }
     }
 
     fun stopSpeaking() {
-        pendingSpeechText = null
-        runCatching { ttsEngine?.stop() }
+        SharedJarvisMaleTtsCoordinator.stopSpeaking()
         if (_isSpeaking.value) {
             _isSpeaking.value = false
             JarvisVoiceStateMachine.onSpeechOutputFinished()
@@ -512,9 +428,6 @@ class JarvisAudioRecorderAndTts(
     fun release() {
         cancelRecording()
         stopSpeaking()
-        runCatching { ttsEngine?.shutdown() }
-        ttsEngine = null
-        isTtsReady = false
     }
 
     /**
@@ -549,3 +462,144 @@ class JarvisAudioRecorderAndTts(
         return wavBytes
     }
 }
+
+/**
+ * Process-wide singleton coordinator for Android [TextToSpeech] that guarantees:
+ * 1. Only ONE [TextToSpeech] engine ever exists across `MainActivity`, `JarvisViewModel`,
+ *    `JarvisWakeForegroundService`, and `JarvisAiService` — eliminating any possibility of two
+ *    voices speaking simultaneously when switching apps (e.g. launching WhatsApp or Instagram).
+ * 2. Strict anti-female voice filter: inspects all installed `Voice` profiles, excludes any female
+ *    voice ID (`female`, `f00`, `sfg`, `end`, `ena`, `gba`, `gbc`, `iob`, `iol`, `tpf`), and locks
+ *    onto a deep British/Indian/US male J.A.R.V.I.S. voice (`pitch = 0.78f`, `speechRate = 1.04f`).
+ */
+object SharedJarvisMaleTtsCoordinator {
+    private val lock = Any()
+    private var ttsEngine: TextToSpeech? = null
+    private var isReady: Boolean = false
+    private var pendingSpeechText: String? = null
+    private var activeCallback: ((Boolean) -> Unit)? = null
+
+    private val femaleVoiceMarkers = listOf(
+        "female", "#female", "f00", "sfg", "end", "ena", "gba", "gbc", "iob", "iol", "tpf", "wavenet-a", "wavenet-c", "wavenet-f"
+    )
+    private val preferredMaleVoiceMarkers = listOf(
+        "en-gb-x-rjs", "en-gb-x-gbd", "en-gb-x-gbg", "en-in-x-ene", "en-in-x-enc", "en-in-x-end-network",
+        "en-us-x-iom", "en-us-x-tpd", "en-us-x-iog", "male", "#male", "rjs", "gbd", "iom", "tpd", "ene"
+    )
+
+    fun ensureInitialized(appContext: Context) {
+        synchronized(lock) {
+            if (ttsEngine != null) return
+            runCatching {
+                ttsEngine = TextToSpeech(appContext.applicationContext) { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        synchronized(lock) {
+                            isReady = true
+                            ttsEngine?.let { applyStrictMaleJarvisVoice(it) }
+                            ttsEngine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                                override fun onStart(utteranceId: String?) {
+                                    activeCallback?.invoke(true)
+                                }
+
+                                override fun onDone(utteranceId: String?) {
+                                    JarvisVoiceStateMachine.onSpeechOutputFinished()
+                                    activeCallback?.invoke(false)
+                                }
+
+                                @Deprecated("Deprecated in Java")
+                                override fun onError(utteranceId: String?) {
+                                    JarvisVoiceStateMachine.onSpeechOutputFinished()
+                                    activeCallback?.invoke(false)
+                                }
+
+                                override fun onError(utteranceId: String?, errorCode: Int) {
+                                    JarvisVoiceStateMachine.onSpeechOutputFinished()
+                                    activeCallback?.invoke(false)
+                                }
+                            })
+                            val queued = pendingSpeechText
+                            if (!queued.isNullOrBlank()) {
+                                pendingSpeechText = null
+                                speakNowLocked(queued)
+                            }
+                        }
+                    } else {
+                        Log.w(TAG, "SharedJarvisMaleTtsCoordinator init status: $status")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyStrictMaleJarvisVoice(engine: TextToSpeech) {
+        runCatching {
+            val allVoices = engine.voices.orEmpty()
+            val englishVoices = allVoices.filter { v ->
+                v.locale.language.equals("en", ignoreCase = true) ||
+                    v.locale.language.equals("hi", ignoreCase = true)
+            }
+            val nonFemaleVoices = englishVoices.filter { v ->
+                val nameLower = v.name.lowercase()
+                val featLower = v.features?.joinToString(" ")?.lowercase().orEmpty()
+                femaleVoiceMarkers.none { marker -> nameLower.contains(marker) || featLower.contains(marker) }
+            }
+            val chosenMaleVoice = nonFemaleVoices.firstOrNull { v ->
+                val nameLower = v.name.lowercase()
+                val featLower = v.features?.joinToString(" ")?.lowercase().orEmpty()
+                preferredMaleVoiceMarkers.any { marker -> nameLower.contains(marker) || featLower.contains(marker) }
+            } ?: nonFemaleVoices.firstOrNull { v ->
+                v.locale.country.equals("GB", ignoreCase = true) || v.locale.country.equals("IN", ignoreCase = true)
+            } ?: nonFemaleVoices.firstOrNull()
+
+            if (chosenMaleVoice != null) {
+                engine.voice = chosenMaleVoice
+            } else {
+                engine.language = Locale.UK
+            }
+            engine.setPitch(0.78f) // Deep resonant male J.A.R.V.I.S. timbre
+            engine.setSpeechRate(1.04f)
+        }
+    }
+
+    fun speakExclusiveMaleJarvis(
+        appContext: Context,
+        cleanedText: String,
+        onStateChanged: ((Boolean) -> Unit)? = null
+    ) {
+        synchronized(lock) {
+            activeCallback = onStateChanged
+            if (!isReady || ttsEngine == null) {
+                pendingSpeechText = cleanedText
+                onStateChanged?.invoke(true)
+                ensureInitialized(appContext)
+                return
+            }
+            speakNowLocked(cleanedText)
+        }
+    }
+
+    private fun speakNowLocked(cleanedText: String) {
+        val engine = ttsEngine ?: return
+        runCatching { engine.stop() }
+        applyStrictMaleJarvisVoice(engine)
+        val utteranceId = "jarvis_male_tts_${UUID.randomUUID()}"
+        val params = Bundle().apply {
+            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+        }
+        activeCallback?.invoke(true)
+        val res = engine.speak(cleanedText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        if (res == TextToSpeech.ERROR) {
+            JarvisVoiceStateMachine.onSpeechOutputFinished()
+            activeCallback?.invoke(false)
+        }
+    }
+
+    fun stopSpeaking() {
+        synchronized(lock) {
+            pendingSpeechText = null
+            runCatching { ttsEngine?.stop() }
+            activeCallback?.invoke(false)
+        }
+    }
+}
+

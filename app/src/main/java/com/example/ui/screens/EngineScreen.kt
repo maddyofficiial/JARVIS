@@ -77,6 +77,7 @@ import com.example.ui.components.BatteryMonitor
 import com.example.ui.components.Jarvis3DProceduralCore
 import com.example.ui.components.JarvisAnimationManager
 import com.example.ui.components.JarvisCoreState
+import com.example.ui.components.PowerOptimizationDashboardCard
 import com.example.ui.components.VisualEffectsMode
 import com.example.ui.theme.JarvisAmber
 import com.example.ui.theme.JarvisEmerald
@@ -87,7 +88,13 @@ import androidx.compose.ui.platform.LocalView
 
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Bolt
 import android.os.Build
+import com.example.data.local.CachedVoiceCommandEntity
+import com.example.data.local.TaskExecutionHistoryEntity
 
 @Composable
 fun EngineScreen(
@@ -95,6 +102,8 @@ fun EngineScreen(
     chatState: DataState<List<ChatMessage>>,
     skillsState: DataState<List<Skill>>,
     vaultState: DataState<List<VaultNote>>,
+    cachedVoiceCommands: List<CachedVoiceCommandEntity> = emptyList(),
+    recentTaskHistory: List<TaskExecutionHistoryEntity> = emptyList(),
     onSelectEngineMode: (JarvisEngineMode) -> Unit,
     onToggleSearchGrounding: () -> Unit,
     onToggleMapsGrounding: () -> Unit,
@@ -124,7 +133,13 @@ fun EngineScreen(
     onAdjustBrightness: (Int) -> Unit = {},
     onTriggerSosEmergency: () -> Unit = {},
     onAuthenticateBiometric: () -> Unit = {},
-    onToggleVaultBiometricGate: () -> Unit = {}
+    onToggleVaultBiometricGate: () -> Unit = {},
+    onReportBatteryPowerWithAi: () -> Unit = {},
+    onOptimizeAndCloseHighDrainApps: (String?) -> Unit = {},
+    onTogglePowerSavingMode: () -> Unit = {},
+    onOpenSystemBatterySaverSettings: () -> Unit = {},
+    onExecuteCachedCommand: (CachedVoiceCommandEntity) -> Unit = {},
+    onClearTaskHistory: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
@@ -516,6 +531,38 @@ fun EngineScreen(
                     onToggleFloatingOverlay = onToggleFloatingOverlay,
                     onToggleSentry = onToggleSentryMode,
                     onTriggerBeacon = onTriggerBeacon
+                )
+            }
+
+            item {
+                PowerOptimizationDashboardCard(
+                    uiState = uiState,
+                    cachedVoiceCommands = cachedVoiceCommands,
+                    recentTaskHistory = recentTaskHistory,
+                    onOptimizeAndCloseHighDrainApps = { pkg ->
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onOptimizeAndCloseHighDrainApps(pkg)
+                    },
+                    onReportBatteryPowerWithAi = {
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onReportBatteryPowerWithAi()
+                    },
+                    onTogglePowerSavingMode = {
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onTogglePowerSavingMode()
+                    },
+                    onOpenSystemBatterySaverSettings = {
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onOpenSystemBatterySaverSettings()
+                    },
+                    onExecuteCachedCommand = { cmd ->
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onExecuteCachedCommand(cmd)
+                    },
+                    onClearTaskHistory = {
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onClearTaskHistory()
+                    }
                 )
             }
 
@@ -1537,3 +1584,338 @@ private fun StreamingTerminalCard(
         }
     }
 }
+
+@Composable
+private fun BatteryHealthAndRoomCommandCacheCard(
+    uiState: JarvisUiState,
+    cachedVoiceCommands: List<CachedVoiceCommandEntity>,
+    recentTaskHistory: List<TaskExecutionHistoryEntity>,
+    onReportBatteryPowerWithAi: () -> Unit,
+    onTogglePowerSavingMode: () -> Unit,
+    onOpenSystemBatterySaverSettings: () -> Unit,
+    onExecuteCachedCommand: (CachedVoiceCommandEntity) -> Unit,
+    onClearTaskHistory: () -> Unit
+) {
+    val snap = uiState.batteryHealthSnapshot
+    val isPowerSaveReduced = uiState.visualEffectsMode == VisualEffectsMode.BATTERY_SAVER ||
+        snap.isJarvisPowerSaverActive ||
+        snap.isSystemBatterySaverOn
+    val statusColor = when {
+        snap.isThermalWarning || snap.levelPercent <= 10 -> MaterialTheme.colorScheme.error
+        snap.isLowBatteryAlert -> JarvisAmber
+        snap.isCharging -> JarvisEmerald
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("battery_health_and_room_cache_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        ),
+        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.55f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header: Battery Health & AI Power Advisor
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (isPowerSaveReduced) Icons.Default.BatterySaver else Icons.Default.BatteryChargingFull,
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "BATTERY HEALTH & AI POWER ADVISOR",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = statusColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${snap.levelPercent}% · ${snap.statusLabel} · Health: ${snap.healthConditionLabel} (${snap.technology})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = statusColor.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = "${"%.1f".format(snap.temperatureCelsius)}°C · ${snap.voltageMillivolts}mV",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Telemetry metrics bar (Current mA, Capacity mAh, Drain Rate %/hr, Est Remaining)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Current: ${snap.currentNowMilliamps}mA (Avg ${snap.averageCurrentMilliamps}mA)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (snap.chargeCounterMah > 0) "Counter: ${snap.chargeCounterMah}mAh" else "Drain: ${"%.1f".format(snap.estimatedDrainPercentPerHour)}%/hr",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    val primarySuggestion = snap.powerSavingSuggestions.firstOrNull()
+                        ?: "${snap.formattedRemainingTime} · Drain ~${"%.1f".format(snap.estimatedDrainPercentPerHour)}%/hr"
+                    Text(
+                        text = primarySuggestion,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (snap.isLowBatteryAlert) JarvisAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // AI Power Status & Power-Saving Action Chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = false,
+                    onClick = onReportBatteryPowerWithAi,
+                    label = { Text("AI Power Status Report") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Bolt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("ai_battery_report_button")
+                )
+
+                FilterChip(
+                    selected = isPowerSaveReduced,
+                    onClick = onTogglePowerSavingMode,
+                    label = {
+                        Text(
+                            if (isPowerSaveReduced) "Jarvis Power-Saver: ON (30 FPS)" else "Enable Jarvis Power-Saver"
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.BatterySaver,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = JarvisEmerald.copy(alpha = 0.22f),
+                        selectedLabelColor = JarvisEmerald
+                    ),
+                    modifier = Modifier.testTag("jarvis_power_saver_toggle_chip")
+                )
+
+                FilterChip(
+                    selected = snap.isSystemBatterySaverOn,
+                    onClick = onOpenSystemBatterySaverSettings,
+                    label = { Text(if (snap.isSystemBatterySaverOn) "OS Battery Saver: ON" else "OS Battery Saver Settings") },
+                    modifier = Modifier.testTag("os_battery_saver_settings_chip")
+                )
+            }
+
+            // Room Cached Critical Voice Commands (Instant Recall & Offline Execution)
+            if (cachedVoiceCommands.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "ROOM CACHED VOICE COMMANDS (INSTANT OFFLINE RECALL)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${cachedVoiceCommands.size} cached",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisEmerald
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    cachedVoiceCommands.take(10).forEach { cachedCmd ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (cachedCmd.isPinnedCritical) JarvisEmerald.copy(alpha = 0.5f)
+                                else MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onExecuteCachedCommand(cachedCmd) }
+                                .testTag("cached_voice_cmd_${cachedCmd.normalizedCommandKey.replace(" ", "_")}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = cachedCmd.displayPhrase,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (cachedCmd.isPinnedCritical)
+                                        JarvisEmerald.copy(alpha = 0.18f)
+                                    else
+                                        MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = if (cachedCmd.isPinnedCritical) "OFFLINE · ${cachedCmd.hitCount}x" else "${cachedCmd.hitCount}x",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (cachedCmd.isPinnedCritical) JarvisEmerald else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Room Recent Task Execution History
+            if (recentTaskHistory.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "ROOM TASK EXECUTION HISTORY (${recentTaskHistory.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "Clear",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onClearTaskHistory() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("clear_room_task_history_button")
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    recentTaskHistory.take(4).forEach { entry ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.spokenOrTypedCommand,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = entry.resultSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (entry.executedOffline)
+                                        JarvisAmber.copy(alpha = 0.2f)
+                                    else
+                                        JarvisEmerald.copy(alpha = 0.18f)
+                                ) {
+                                    Text(
+                                        text = buildString {
+                                            append(if (entry.executedOffline) "OFFLINE" else entry.actionCategory.take(10))
+                                            if (entry.batteryLevelAtRun in 0..100) {
+                                                append(" · ${entry.batteryLevelAtRun}%")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (entry.executedOffline) JarvisAmber else JarvisEmerald,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

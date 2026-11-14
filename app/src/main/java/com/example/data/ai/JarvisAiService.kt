@@ -169,7 +169,7 @@ class JarvisAiService(private val appContext: Context) {
         }
 
         val config = generationConfig {
-            if (useHighThinking && modelName == "gemini-4-carbon") {
+            if (useHighThinking && (modelName == "gemini-3.8-flash" || modelName == "gemini-4-argon")) {
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.HIGH
                     includeThoughts = true
@@ -214,7 +214,7 @@ class JarvisAiService(private val appContext: Context) {
             }
 
         val preferredModel = when {
-            mode == JarvisEngineMode.HIGH_THINKING -> "gemini-4-carbon"
+            mode == JarvisEngineMode.HIGH_THINKING -> "gemini-3.8-flash"
             enableSearchGrounding || enableMapsGrounding -> "gemini-3.8-flash"
             else -> mode.modelName
         }
@@ -431,20 +431,15 @@ class JarvisAiService(private val appContext: Context) {
             speechConfig = SpeechConfig(Voice("Puck"))
         }
         return try {
-            val primaryTtsModel = Firebase.ai.generativeModel(
-                modelName = "gemini-3.8-flash-tts",
-                generationConfig = ttsConfig
-            )
-            val response = primaryTtsModel.generateContent("Read this aloud clearly as Jarvis: $text")
-            response.inlineDataParts.firstOrNull()?.inlineData
-        } catch (primaryErr: Exception) {
-            Log.w(TAG, "gemini-3.8-flash-tts fallback to gemini-3.1-flash-tts-preview: ${primaryErr.message}")
             val previewTtsModel = Firebase.ai.generativeModel(
                 modelName = "gemini-3.1-flash-tts-preview",
                 generationConfig = ttsConfig
             )
             val response = previewTtsModel.generateContent("Read this aloud clearly as Jarvis: $text")
             response.inlineDataParts.firstOrNull()?.inlineData
+        } catch (primaryErr: Exception) {
+            Log.w(TAG, "gemini-3.1-flash-tts-preview fallback to SharedJarvisMaleTtsCoordinator: ${primaryErr.message}")
+            null
         }
     }
 
@@ -500,31 +495,19 @@ class JarvisAiService(private val appContext: Context) {
         try {
             activeAudioTrack?.stop()
             activeAudioTrack?.release()
-        } catch ( ignored: Exception) {
+        } catch (ignored: Exception) {
         } finally {
             activeAudioTrack = null
         }
-        try {
-            fallbackTts?.stop()
-        } catch (ignored: Exception) {
-        }
+        com.example.data.voice.SharedJarvisMaleTtsCoordinator.stopSpeaking()
     }
 
     private fun speakWithAndroidFallback(text: String) {
-        if (fallbackTts == null) {
-            fallbackTts = TextToSpeech(appContext) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    fallbackTts?.language = Locale.UK
-                    fallbackTts?.setPitch(0.82f)
-                    fallbackTts?.setSpeechRate(1.05f)
-                    fallbackTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_tts")
-                }
-            }
-        } else {
-            fallbackTts?.setPitch(0.82f)
-            fallbackTts?.setSpeechRate(1.05f)
-            fallbackTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_tts")
-        }
+        if (!com.example.data.voice.JarvisVoiceStateMachine.onSpeechOutputStarted(text)) return
+        com.example.data.voice.SharedJarvisMaleTtsCoordinator.speakExclusiveMaleJarvis(
+            appContext = appContext,
+            cleanedText = text
+        )
     }
 
     // Gemini Live API (`gemini-3.8-live`) real-time voice & text conversation model

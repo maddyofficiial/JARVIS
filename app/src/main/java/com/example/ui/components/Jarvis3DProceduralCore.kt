@@ -149,9 +149,10 @@ fun Jarvis3DFuturisticLogo(
             .background(
                 Brush.radialGradient(
                     colors = listOf(
-                        primaryAccent.copy(alpha = 0.28f),
-                        secondaryAccent.copy(alpha = 0.10f),
-                        Color(0xFF040811)
+                        primaryAccent.copy(alpha = 0.36f),
+                        secondaryAccent.copy(alpha = 0.18f),
+                        Color(0xFF0A1632),
+                        Color(0xFF030712)
                     )
                 )
             )
@@ -259,12 +260,13 @@ fun Jarvis3DProceduralCore(
     }
 
     val primaryAccent = animationManager.smoothedPrimaryColor
+    val secondaryAccent = animationManager.smoothedSecondaryColor
 
     Card(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(24.dp))
             .clickable {
                 animationManager.triggerActionConfirmationHaptic(view)
                 isExpanded = !isExpanded
@@ -273,13 +275,33 @@ fun Jarvis3DProceduralCore(
                 contentDescription = "JARVIS 3D Core Status: ${coreState.statusTitle}. ${coreState.statusSubtitle}"
             }
             .testTag("jarvis_3d_core_card"),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
-            containerColor = Color(0xFF070D17)
+            containerColor = Color(0xFF060E20)
         ),
-        border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.55f))
+        border = BorderStroke(
+            width = 1.4.dp,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    primaryAccent.copy(alpha = 0.85f),
+                    secondaryAccent.copy(alpha = 0.65f),
+                    primaryAccent.copy(alpha = 0.55f)
+                )
+            )
+        )
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(
+            modifier = Modifier
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF0E1D3D).copy(alpha = 0.88f),
+                            Color(0xFF050B18).copy(alpha = 0.96f)
+                        )
+                    )
+                )
+                .padding(14.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -288,13 +310,14 @@ fun Jarvis3DProceduralCore(
                 // 3D Procedural Canvas Viewport driven by JarvisAnimationManager with GPU acceleration
                 Box(
                     modifier = Modifier
-                        .size(if (isExpanded) 142.dp else 94.dp)
+                        .size(if (isExpanded) 146.dp else 98.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.radialGradient(
                                 colors = listOf(
-                                    primaryAccent.copy(alpha = 0.25f),
-                                    Color(0xFF050A12)
+                                    primaryAccent.copy(alpha = 0.34f),
+                                    secondaryAccent.copy(alpha = 0.14f),
+                                    Color(0xFF030712)
                                 )
                             )
                         )
