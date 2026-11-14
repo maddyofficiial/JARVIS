@@ -32,9 +32,9 @@ enum class VoiceSessionState(val badge: String, val description: String) {
  * Snapshot of the centralized voice session state and telemetry.
  */
 data class VoiceSessionSnapshot(
-    val state: VoiceSessionState = VoiceSessionState.IDLE,
-    val activeOwnerTag: String = "NONE",
-    val isAutoRestartAllowed: Boolean = false,
+    val state: VoiceSessionState = VoiceSessionState.PASSIVE_WAKE_MONITORING,
+    val activeOwnerTag: String = "WAKE_SERVICE",
+    val isAutoRestartAllowed: Boolean = true,
     val isAppInForeground: Boolean = true,
     val lastSpokenTextHash: Int = 0,
     val lastSpokenTimestampMs: Long = 0L,
@@ -244,18 +244,24 @@ object JarvisVoiceStateMachine {
      */
     fun canBackgroundServiceListen(): Boolean {
         val current = _snapshot.value
-        if (!current.isAutoRestartAllowed) return false
-        if (JarvisWakeEventBus.isMutedByStop.value) return false
+        val now = SystemClock.elapsedRealtime()
+
+        // Self-heal if SPEAKING_TTS or PROCESSING_INTENT got stuck for > 8.5 seconds without callback
+        if ((current.state == VoiceSessionState.SPEAKING_TTS || current.state == VoiceSessionState.PROCESSING_INTENT) &&
+            current.lastSpokenTimestampMs > 0L &&
+            (now - current.lastSpokenTimestampMs) > 8500L
+        ) {
+            onSpeechOutputFinished()
+            return true
+        }
+
         if (JarvisWakeEventBus.isForegroundRecordingActive.value) return false
         if (current.state == VoiceSessionState.ACTIVE_LISTENING ||
             current.state == VoiceSessionState.LIVE_DUPLEX_SESSION ||
-            current.state == VoiceSessionState.PROCESSING_INTENT ||
-            current.state == VoiceSessionState.SPEAKING_TTS ||
-            current.state == VoiceSessionState.INTERRUPTED_PAUSED
+            current.state == VoiceSessionState.SPEAKING_TTS
         ) {
             return false
         }
-        val now = SystemClock.elapsedRealtime()
         if (now < current.postSpeechMuteUntilElapsedMs) {
             return false
         }
@@ -265,15 +271,17 @@ object JarvisVoiceStateMachine {
     /**
      * Deduplicates a recognized voice command across background and foreground listeners.
      * Returns `true` if the command should be processed, or `false` if it was already handled
-     * within the last [UTTERANCE_DEDUP_WINDOW_MS].
+     * within the last 1.2s (never blocks explicit 'Jarvis' wake calls).
      */
     fun shouldProcessRecognizedCommand(rawTranscript: String): Boolean {
         synchronized(lock) {
             val normalized = rawTranscript.trim().lowercase().replace(Regex("\\s+"), " ")
             if (normalized.isEmpty()) return false
             val now = SystemClock.elapsedRealtime()
-            if (normalized == lastProcessedCommandNormalized &&
-                (now - lastProcessedCommandTimeMs) < UTTERANCE_DEDUP_WINDOW_MS
+            val isWakeOnly = normalized == "jarvis" || normalized == "hey jarvis" || normalized == "जार्विस"
+            if (!isWakeOnly &&
+                normalized == lastProcessedCommandNormalized &&
+                (now - lastProcessedCommandTimeMs) < 1200L
             ) {
                 Log.d(TAG, "Ignored duplicate voice transcript within dedup window: $normalized")
                 return false

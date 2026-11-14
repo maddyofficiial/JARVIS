@@ -100,16 +100,18 @@ enum class JarvisEngineMode(
          * Jarvis automatically shifts to the next model without interruption.
          */
         fun buildFallbackChain(preferredModelName: String): List<String> {
-            val allModels = listOf(
-                preferredModelName,
-                "gemini-3.8-flash",
-                "gemini-4-argon",
-                "gemini-3.1-flash-lite",
+            val resolvedPrimary = when (preferredModelName) {
+                "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash" -> "gemini-2.5-flash"
+                "gemini-4-argon", "gemini-4-carbon", "gemini-2.5-pro" -> "gemini-2.5-pro"
+                "gemini-2.0-flash" -> "gemini-2.0-flash"
+                else -> "gemini-2.5-flash"
+            }
+            return listOf(
+                resolvedPrimary,
                 "gemini-2.5-flash",
-                "gemini-2.5-pro",
-                "gemini-2.0-flash"
-            )
-            return allModels.distinct()
+                "gemini-2.0-flash",
+                "gemini-2.5-pro"
+            ).distinct()
         }
     }
 }

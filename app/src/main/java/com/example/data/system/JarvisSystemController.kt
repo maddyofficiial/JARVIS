@@ -846,47 +846,74 @@ class JarvisSystemController(
 
     /**
      * S06: Direct Telecom Call Executor + Speakerphone routing + Spoken Contact Name Resolution.
-     * Places the phone call directly via `Intent.ACTION_CALL` when `CALL_PHONE` permission is granted!
+     * Places the phone call directly via `Intent.ACTION_CALL` when `CALL_PHONE` permission is granted,
+     * and attaches explicit phone number Intent extras (`Intent.EXTRA_PHONE_NUMBER`, `"phone"`, `"number"`)
+     * along with `Uri.fromParts("tel", sanitized, null)` instead of launching an empty dialer app.
      */
-    fun placeCallOrOpenDialer(phoneOrQuery: String, speakerphone: Boolean = true): Result<String> = runCatching {
+    fun placeCallOrOpenDialer(
+        phoneOrQuery: String,
+        speakerphone: Boolean = true,
+        scope: CoroutineScope? = null
+    ): Result<String> = runCatching {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         @Suppress("DEPRECATION")
         audioManager?.isSpeakerphoneOn = speakerphone
 
-        val resolvedContact = if (phoneOrQuery.any { it.isLetter() }) {
-            contactResolver.resolveContact(phoneOrQuery)
+        val cleanQuery = com.example.data.voice.KeywordTriggerRouter.extractCleanContactName(phoneOrQuery)
+            .ifBlank { phoneOrQuery.trim() }
+
+        val resolvedContact = if (cleanQuery.any { it.isLetter() }) {
+            contactResolver.resolveContact(cleanQuery) ?: contactResolver.resolveContact(phoneOrQuery)
         } else {
             null
         }
-        val dialString = resolvedContact?.phoneNumber ?: phoneOrQuery
+        val dialString = resolvedContact?.phoneNumber ?: cleanQuery
         val sanitized = dialString.filter { it.isDigit() || it == '+' }
+        if (sanitized.length < 3) {
+            return@runCatching "Could not resolve a phone number for '$cleanQuery' in Contacts. Please check the contact name or grant Contacts permission."
+        }
+
+        val callUri = Uri.fromParts("tel", sanitized, null)
         val hasCallPermission = androidx.core.content.ContextCompat.checkSelfPermission(
             context,
             android.Manifest.permission.CALL_PHONE
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
-        if (sanitized.length >= 3 && hasCallPermission) {
-            val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$sanitized")).apply {
+        if (hasCallPermission) {
+            val callIntent = Intent(Intent.ACTION_CALL, callUri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(Intent.EXTRA_PHONE_NUMBER, sanitized)
+                putExtra("phone", sanitized)
+                putExtra("number", sanitized)
+                putExtra("android.telecom.extra.START_CALL_WITH_SPEAKERPHONE", speakerphone)
             }
             if (tryStartIntent(callIntent)) {
+                if (scope != null) {
+                    JarvisAccessibilityService.activeInstance?.autoClickDialerCallButton(scope)
+                }
                 return@runCatching if (resolvedContact != null) {
-                    "Calling ${resolvedContact.displayName} ($sanitized) on speakerphone"
+                    "Calling ${resolvedContact.displayName} ($sanitized) directly"
                 } else {
-                    "Calling $sanitized on speakerphone"
+                    "Calling $sanitized directly"
                 }
             }
         }
 
-        val uri = if (sanitized.isNotBlank()) Uri.parse("tel:$sanitized") else Uri.parse("tel:")
-        val intent = Intent(Intent.ACTION_DIAL, uri).apply {
+        val dialIntent = Intent(Intent.ACTION_DIAL, callUri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Intent.EXTRA_PHONE_NUMBER, sanitized)
+            putExtra("phone", sanitized)
+            putExtra("number", sanitized)
+            putExtra("android.telecom.extra.START_CALL_WITH_SPEAKERPHONE", speakerphone)
         }
-        context.startActivity(intent)
+        context.startActivity(dialIntent)
+        if (scope != null) {
+            JarvisAccessibilityService.activeInstance?.autoClickDialerCallButton(scope)
+        }
         if (resolvedContact != null) {
-            "Dialer opened for ${resolvedContact.displayName} ($sanitized)"
+            "Dialer pre-filled for ${resolvedContact.displayName} ($sanitized) and initiating call"
         } else {
-            "Dialer opened${if (sanitized.isNotBlank()) " for $sanitized" else " ($phoneOrQuery — grant Contacts/Call permission for direct calling)"}"
+            "Dialer pre-filled for $sanitized and initiating call"
         }
     }
 

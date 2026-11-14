@@ -91,6 +91,12 @@ class JarvisAnimationManager {
     var smoothedWaveAmplitude by mutableFloatStateOf(0.05f)
         private set
 
+    var smoothedLiveMicAmplitude by mutableFloatStateOf(0f)
+        private set
+
+    var pulseWavePhase by mutableFloatStateOf(0f)
+        private set
+
     var smoothedTiltPitchDeg by mutableFloatStateOf(0f)
         private set
 
@@ -150,7 +156,7 @@ class JarvisAnimationManager {
 
     /**
      * Triggers subtle, satisfying haptic feedback via [HapticFeedbackConstants] when the user
-     * activates or stops the microphone.
+     * activates or stops the microphone (HUD `LISTENING` state).
      */
     fun triggerMicrophoneHaptic(
         view: View?,
@@ -167,7 +173,39 @@ class JarvisAnimationManager {
             HapticFeedbackConstants.CLOCK_TICK
         }
         lastTriggeredHapticConstant = constant
-        performHapticFeedbackSafe(view, constant, durationMs = if (activating) 22L else 14L, context = context)
+        performHapticFeedbackSafe(view, constant, durationMs = if (activating) 24L else 14L, context = context)
+    }
+
+    /**
+     * Triggers a crisp system haptic tick when Jarvis transitions to `THINKING` (processing a voice command).
+     */
+    fun triggerProcessingHaptic(
+        view: View?,
+        context: Context? = view?.context
+    ) {
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            HapticFeedbackConstants.CONTEXT_CLICK
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
+        }
+        lastTriggeredHapticConstant = constant
+        performHapticFeedbackSafe(view, constant, durationMs = 18L, context = context)
+    }
+
+    /**
+     * Triggers a warm tactile pulse when Jarvis transitions to `SPEAKING` (vocalizing TTS output).
+     */
+    fun triggerSpeakingStartHaptic(
+        view: View?,
+        context: Context? = view?.context
+    ) {
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.GESTURE_START
+        } else {
+            HapticFeedbackConstants.VIRTUAL_KEY
+        }
+        lastTriggeredHapticConstant = constant
+        performHapticFeedbackSafe(view, constant, durationMs = 20L, context = context)
     }
 
     /**
@@ -265,14 +303,25 @@ class JarvisAnimationManager {
         }
     }
 
+    /**
+     * Updates the active HUD state and triggers physical haptic confirmation on state transitions
+     * (`LISTENING`, `THINKING`/processing, `SPEAKING`, `CONFIRMATION`, `OFFLINE_OR_ERROR`, `STANDBY`).
+     */
     fun setHudState(state: JarvisCoreState, view: View? = null) {
         val previous = currentState
         currentState = state
         if (previous != state && view != null) {
             when (state) {
                 JarvisCoreState.LISTENING -> triggerMicrophoneHaptic(view, activating = true)
+                JarvisCoreState.THINKING -> triggerProcessingHaptic(view)
+                JarvisCoreState.SPEAKING -> triggerSpeakingStartHaptic(view)
                 JarvisCoreState.CONFIRMATION -> triggerActionConfirmationHaptic(view)
-                else -> {}
+                JarvisCoreState.OFFLINE_OR_ERROR -> triggerRejectOrStopHaptic(view)
+                JarvisCoreState.STANDBY -> {
+                    if (previous == JarvisCoreState.LISTENING) {
+                        triggerMicrophoneHaptic(view, activating = false)
+                    }
+                }
             }
         }
     }
@@ -327,17 +376,21 @@ class JarvisAnimationManager {
         val clampedAudio = liveAudioLevel.coerceIn(0f, 1f)
         val target = resolveProfileForState(currentState, clampedAudio)
         val blend = (dtSeconds * 6.5f).coerceIn(0.05f, 1f)
+        val fastAudioBlend = (dtSeconds * 16f).coerceIn(0.15f, 1f)
 
         smoothedAngularVelocity = lerpFloat(smoothedAngularVelocity, target.angularVelocity, blend)
         smoothedCoreScale = lerpFloat(smoothedCoreScale, target.baseScale, blend)
         smoothedRingSpread = lerpFloat(smoothedRingSpread, target.ringSpread, blend)
         smoothedGlowAlpha = lerpFloat(smoothedGlowAlpha, target.glowAlpha, blend)
         smoothedWaveAmplitude = lerpFloat(smoothedWaveAmplitude, target.waveSensitivity, blend)
+        smoothedLiveMicAmplitude = lerpFloat(smoothedLiveMicAmplitude, clampedAudio, fastAudioBlend)
         smoothedPrimaryColor = lerp(smoothedPrimaryColor, target.primaryColor, blend)
         smoothedSecondaryColor = lerp(smoothedSecondaryColor, target.secondaryColor, blend)
 
         if (!isReducedMotionEnabled) {
             phaseRadians = (phaseRadians + smoothedAngularVelocity * dtSeconds) % (2f * PI.toFloat())
+            val pulseSpeed = 0.85f + smoothedLiveMicAmplitude * 2.4f
+            pulseWavePhase = (pulseWavePhase + dtSeconds * pulseSpeed) % 1f
             val targetPitch = sin(phaseRadians * 0.85f) * (if (currentState == JarvisCoreState.LISTENING || currentState == JarvisCoreState.SPEAKING) 9.5f else 5.5f)
             val targetRoll = cos(phaseRadians * 0.65f) * (if (currentState == JarvisCoreState.THINKING) 11f else 6.0f)
             smoothedTiltPitchDeg = lerpFloat(smoothedTiltPitchDeg, targetPitch, blend)
@@ -351,20 +404,20 @@ class JarvisAnimationManager {
     private fun resolveProfileForState(state: JarvisCoreState, audioLevel: Float): TargetHudProfile {
         return when (state) {
             JarvisCoreState.STANDBY -> TargetHudProfile(
-                angularVelocity = 1.05f,
-                baseScale = 1.0f + 0.04f * sin(phaseRadians),
-                ringSpread = 1.0f,
-                glowAlpha = 0.62f,
-                waveSensitivity = 0.035f,
+                angularVelocity = 1.05f + audioLevel * 0.8f,
+                baseScale = 1.0f + 0.04f * sin(phaseRadians) + audioLevel * 0.14f,
+                ringSpread = 1.0f + audioLevel * 0.10f,
+                glowAlpha = (0.62f + audioLevel * 0.25f).coerceAtMost(0.95f),
+                waveSensitivity = (0.035f + audioLevel * 0.14f).coerceIn(0.035f, 0.22f),
                 primaryColor = JarvisCyan,
                 secondaryColor = JarvisAmber
             )
             JarvisCoreState.LISTENING -> TargetHudProfile(
-                angularVelocity = 2.6f + audioLevel * 1.6f,
-                baseScale = 1.08f + audioLevel * 0.26f,
-                ringSpread = 1.10f + audioLevel * 0.16f,
-                glowAlpha = 0.90f,
-                waveSensitivity = (0.09f + audioLevel * 0.17f).coerceIn(0.09f, 0.26f),
+                angularVelocity = 2.6f + audioLevel * 1.8f,
+                baseScale = 1.08f + audioLevel * 0.30f,
+                ringSpread = 1.10f + audioLevel * 0.20f,
+                glowAlpha = 0.92f,
+                waveSensitivity = (0.09f + audioLevel * 0.20f).coerceIn(0.09f, 0.29f),
                 primaryColor = JarvisCyan,
                 secondaryColor = JarvisRose
             )
@@ -409,7 +462,7 @@ class JarvisAnimationManager {
 
     /**
      * Renders the 3D perspective-projected holographic core, counter-rotating gyroscope rings,
-     * depth-sorted vertices, and state-reactive Speaking/Listening/Standby harmonic waves onto a Compose [DrawScope].
+     * depth-sorted vertices, and real-time microphone amplitude pulse rings onto a Compose [DrawScope].
      */
     fun drawProceduralHud(drawScope: DrawScope) = with(drawScope) {
         val cx = size.width / 2f
@@ -436,6 +489,31 @@ class JarvisAnimationManager {
                     start = Offset(0f, pos),
                     end = Offset(size.width, pos),
                     strokeWidth = 1f
+                )
+            }
+        }
+
+        // 1b. Real-Time Microphone Amplitude Expanding Pulse Shockwave Rings (Canvas)
+        val isActivelyListeningOrSpeaking =
+            currentState == JarvisCoreState.LISTENING ||
+                currentState == JarvisCoreState.SPEAKING ||
+                smoothedLiveMicAmplitude > 0.03f
+        if (isActivelyListeningOrSpeaking && !isLowPowerRender) {
+            val activeAmp = smoothedLiveMicAmplitude.coerceAtLeast(
+                if (currentState == JarvisCoreState.LISTENING) 0.18f else 0.12f
+            )
+            for (ringIndex in 0..2) {
+                val ringProgress = (pulseWavePhase + ringIndex * 0.33f) % 1f
+                val pulseRadius = coreScale * 0.85f + (outerRadius * (0.45f + activeAmp * 0.50f)) * ringProgress
+                val pulseAlpha = ((1f - ringProgress) * (0.32f + activeAmp * 0.58f)).coerceIn(0f, 0.88f)
+                drawCircle(
+                    color = if (ringIndex % 2 == 0)
+                        smoothedPrimaryColor.copy(alpha = pulseAlpha)
+                    else
+                        smoothedSecondaryColor.copy(alpha = pulseAlpha * 0.85f),
+                    radius = pulseRadius,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = (1.8f + activeAmp * 3.8f) * (1f - ringProgress * 0.4f))
                 )
             }
         }
@@ -496,7 +574,8 @@ class JarvisAnimationManager {
         for (i in 0 until spokeCount) {
             val angle = (i.toFloat() / spokeCount) * 2f * PI.toFloat() + phaseRadians * 0.45f
             val harmonic = 0.5f + 0.5f * sin(angle * 3f + phaseRadians * 4f)
-            val waveOffset = minDim * smoothedWaveAmplitude * harmonic
+            val ampBoost = 1f + smoothedLiveMicAmplitude * 1.45f
+            val waveOffset = minDim * smoothedWaveAmplitude * harmonic * ampBoost
             val rInner = outerRadius - waveOffset
             val rOuter = outerRadius + waveOffset * 0.65f
             drawLine(
@@ -506,7 +585,7 @@ class JarvisAnimationManager {
                     smoothedPrimaryColor.copy(alpha = 0.62f),
                 start = Offset(cx + rInner * cos(angle), cy + rInner * sin(angle)),
                 end = Offset(cx + rOuter * cos(angle), cy + rOuter * sin(angle)),
-                strokeWidth = 2.4f,
+                strokeWidth = 2.4f + smoothedLiveMicAmplitude * 1.5f,
                 cap = StrokeCap.Round
             )
         }

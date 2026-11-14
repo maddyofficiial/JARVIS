@@ -251,13 +251,20 @@ class JarvisViewModel(
         if (voiceEngine != null) {
             viewModelScope.launch {
                 voiceEngine.audioLevel.collect { level ->
-                    _uiState.update { it.copy(recordingAudioLevel = level) }
+                    val wakeAmp = JarvisWakeEventBus.liveMicAmplitude.value
+                    _uiState.update { it.copy(recordingAudioLevel = maxOf(level, wakeAmp)) }
                 }
             }
             viewModelScope.launch {
                 voiceEngine.isRecording.collect { recording ->
                     _uiState.update { it.copy(isRecordingAudio = recording) }
                 }
+            }
+        }
+        viewModelScope.launch {
+            JarvisWakeEventBus.liveMicAmplitude.collect { wakeAmp ->
+                val fgAmp = voiceEngine?.audioLevel?.value ?: 0f
+                _uiState.update { it.copy(recordingAudioLevel = maxOf(fgAmp, wakeAmp)) }
             }
         }
         viewModelScope.launch {
@@ -810,7 +817,8 @@ class JarvisViewModel(
             is KeywordTriggerAction.DirectCall -> {
                 val msg = systemController?.placeCallOrOpenDialer(
                     matched.targetNameOrNumber,
-                    speakerphone = true
+                    speakerphone = true,
+                    scope = viewModelScope
                 )?.getOrElse { it.message ?: "Call failed" } ?: "Calling ${matched.targetNameOrNumber}"
                 _uiState.update {
                     it.copy(

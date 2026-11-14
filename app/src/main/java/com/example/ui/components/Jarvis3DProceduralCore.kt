@@ -445,6 +445,17 @@ fun Jarvis3DProceduralCore(
                 )
             }
 
+            // Real-Time Visual Pulse Animation using Canvas synced with microphone input amplitude
+            Spacer(modifier = Modifier.height(8.dp))
+            VoiceAmplitudePulseCanvas(
+                amplitude = animationManager.smoothedLiveMicAmplitude,
+                phaseRadians = animationManager.phaseRadians,
+                pulsePhase = animationManager.pulseWavePhase,
+                coreState = coreState,
+                primaryColor = primaryAccent,
+                secondaryColor = animationManager.smoothedSecondaryColor
+            )
+
             // Quick Voice Wake & Owner Voice Biometric Strip
             Spacer(modifier = Modifier.height(8.dp))
             Row(
@@ -586,3 +597,121 @@ fun Jarvis3DProceduralCore(
         }
     }
 }
+
+/**
+ * Real-time visual pulse animation using Compose [Canvas] that syncs directly with microphone
+ * input amplitude (`amplitude`), providing immediate visual feedback when Jarvis is actively listening.
+ */
+@Composable
+fun VoiceAmplitudePulseCanvas(
+    amplitude: Float,
+    phaseRadians: Float,
+    pulsePhase: Float,
+    coreState: JarvisCoreState,
+    primaryColor: Color,
+    secondaryColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val clampedAmp = amplitude.coerceIn(0f, 1f)
+    val effectiveAmp = when (coreState) {
+        JarvisCoreState.LISTENING -> clampedAmp.coerceAtLeast(0.16f)
+        JarvisCoreState.SPEAKING -> (0.28f + 0.35f * kotlin.math.abs(kotlin.math.sin(phaseRadians * 3f))).coerceIn(0.15f, 0.85f)
+        JarvisCoreState.THINKING -> 0.22f
+        else -> clampedAmp
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("hud_voice_pulse_canvas"),
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xFF050A13),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (coreState == JarvisCoreState.LISTENING || clampedAmp > 0.04f)
+                primaryColor.copy(alpha = 0.55f)
+            else
+                primaryColor.copy(alpha = 0.22f)
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(26.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                val midY = h / 2f
+
+                // Left Concentric Acoustic Pulse Beacon
+                val beaconX = 14f
+                val maxRingR = (h * 0.48f).coerceAtLeast(10f)
+                for (rIdx in 0..1) {
+                    val p = (pulsePhase + rIdx * 0.5f) % 1f
+                    val ringR = 3f + maxRingR * p * (0.5f + effectiveAmp * 0.65f)
+                    drawCircle(
+                        color = primaryColor.copy(alpha = ((1f - p) * (0.4f + effectiveAmp * 0.55f)).coerceIn(0f, 0.9f)),
+                        radius = ringR,
+                        center = androidx.compose.ui.geometry.Offset(beaconX, midY),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8f)
+                    )
+                }
+                drawCircle(
+                    color = if (coreState == JarvisCoreState.LISTENING || clampedAmp > 0.04f) secondaryColor else primaryColor,
+                    radius = 3.5f + effectiveAmp * 3.0f,
+                    center = androidx.compose.ui.geometry.Offset(beaconX, midY)
+                )
+
+                // 28-Bar Symmetric Real-Time Microphone Amplitude Spectrum
+                val barCount = 28
+                val startX = 32f
+                val usableW = (w - startX - 4f).coerceAtLeast(40f)
+                val stepX = usableW / barCount
+
+                for (i in 0 until barCount) {
+                    val normIdx = i.toFloat() / barCount
+                    // Center-weighted envelope so middle bars pulse tallest like a voiceprint
+                    val centerEnvelope = 1f - kotlin.math.abs(normIdx - 0.5f) * 1.35f
+                    val waveMod = 0.45f + 0.55f * kotlin.math.abs(
+                        kotlin.math.sin(phaseRadians * 3.2f + i * 0.55f)
+                    )
+                    val barFraction = (effectiveAmp * centerEnvelope.coerceAtLeast(0.25f) * (0.35f + waveMod * 0.95f))
+                        .coerceIn(0.08f, 1f)
+                    val halfBarH = (h * 0.46f * barFraction).coerceAtLeast(2f)
+                    val x = startX + i * stepX + stepX * 0.5f
+
+                    drawLine(
+                        color = if (i % 3 == 0 && (coreState == JarvisCoreState.LISTENING || clampedAmp > 0.05f))
+                            secondaryColor.copy(alpha = 0.90f)
+                        else
+                            primaryColor.copy(alpha = (0.38f + barFraction * 0.62f).coerceIn(0.35f, 1f)),
+                        start = androidx.compose.ui.geometry.Offset(x, midY - halfBarH),
+                        end = androidx.compose.ui.geometry.Offset(x, midY + halfBarH),
+                        strokeWidth = (stepX * 0.52f).coerceIn(2f, 5.5f),
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    )
+                }
+            }
+
+            Text(
+                text = when (coreState) {
+                    JarvisCoreState.LISTENING -> "MIC ${(clampedAmp * 100).toInt().coerceAtLeast(12)}%"
+                    JarvisCoreState.SPEAKING -> "TTS OUT"
+                    JarvisCoreState.THINKING -> "THINKING"
+                    else -> if (clampedAmp > 0.03f) "WAKE ${(clampedAmp * 100).toInt()}%" else "MIC READY"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (coreState == JarvisCoreState.LISTENING || clampedAmp > 0.04f) secondaryColor else primaryColor,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+

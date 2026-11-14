@@ -412,29 +412,28 @@ class GeminiService {
         wavBytes: ByteArray,
         vaultNotes: List<VaultNote>,
         skills: List<Skill>,
-        preferredModelName: String = "gemini-3.8-flash"
+        preferredModelName: String = "gemini-2.5-flash"
     ): Result<VoiceActionResolution> {
         return try {
+            val compactVaultSummary = vaultNotes.take(6).joinToString(" | ") { "${it.fileName}: ${it.title}" }
+            val compactSkillsSummary = skills.joinToString(", ") { it.command }
             val promptText = buildString {
-                appendLine(buildBusinessVaultContext(vaultNotes, skills))
-                appendLine()
-                appendLine("Listen to the attached user voice recording (`audio/wav`) in English, Hindi, or Hinglish.")
-                appendLine("1. Transcribe what the user said into `transcript`.")
-                appendLine("2. Set `isAddressedToJarvis`: true if the user is speaking to Jarvis or giving a phone/assistant command; false ONLY if the user is clearly having unrelated side chatter with another human in the room.")
-                appendLine("3. Determine the user's intent (`actionType`):")
-                appendLine("   - `OPEN_APP_OR_DEEP_ACTION`: if the user asks to open any app (WhatsApp, Instagram, Facebook, YouTube, Spotify, Telegram, Snapchat, Maps, Chrome, Camera, Settings, etc.) OR do something inside it (search on Instagram/YouTube, post a Story/Status on Instagram/WhatsApp/Facebook, open Reels, or send a message/DM). Populate `targetApp` (e.g. 'instagram', 'whatsapp', 'facebook', 'youtube', 'spotify', 'settings'), `appSubAction` ('OPEN', 'SEARCH', 'MESSAGE', 'STORY', 'REELS', 'PLAY'), `targetQuery`, and `messageText`.")
-                appendLine("   - `TAKE_SCREENSHOT`: if the user says 'screenshot le', 'ss le', 'take a screenshot', or 'capture screen'.")
-                appendLine("   - `WAKE_UNLOCK`: if the user asks to wake or unlock the phone.")
-                appendLine("   - `SLEEP_STOP`: if the user says 'Jarvis stop', 'ruko', 'chup ho jao', or 'go to sleep'.")
-                appendLine("   - `CONFIRM_ACTION`: if the user says 'confirm', 'haan', 'yes', 'bhej de', or 'send'.")
-                appendLine("   - `CANCEL_ACTION`: if the user says 'cancel', 'mat kar', or 'rehne de'.")
-                appendLine("   - `CREATE_NEW_NOTE`: if the user says 'Create new note', 'New note', or 'Naya note banao'.")
-                appendLine("   - `SEARCH_VAULT`: if the user says 'Search vault <keyword>' or asks to filter notes.")
-                appendLine("   - `SAVE_NOTE`: if the user dictates a note or memory to save in the Vault.")
-                appendLine("   - `TRIGGER_SKILL`: if the user asks to run any stored skill or system command (`/plan-day`, `/numbers`, `/inbox`, `/wallpaper`, `/hardware`, `/protocol`, `/call`, `/schedule`).")
-                appendLine("   - `IGNORE_SIDE_TALK`: if `isAddressedToJarvis` is false.")
-                appendLine("   - `TASK_RESPONSE`: for general questions or business tasks.")
-                appendLine("4. Provide a concise, natural `spokenResponse` (1-2 sentences) in the user's language (Hinglish/English) suitable for Android TextToSpeech.")
+                appendLine("You are J.A.R.V.I.S., an Android Voice OS Assistant fluent in Hindi, Hinglish, and English.")
+                appendLine("Listen carefully to the attached user voice recording (`audio/wav`).")
+                appendLine("1. Transcribe the exact spoken words into `transcript` in clean Roman/Latin script (Hinglish/English).")
+                appendLine("   - CRITICAL FOR INDIAN NAMES: Preserve Indian names and family honorifics intact (e.g., 'Sonu Bhaiya', 'Jassi', 'Rahul', 'Aman', 'Mummy', 'Papa', 'Didi', 'Bhabhi'). NEVER split 'bhaiya' into 'iya' or insert periods inside names (write 'sonu bhaiya ki chat khol', NEVER 'sonu iya. ki chat').")
+                appendLine("   - Common Hinglish phrases to recognize accurately: 'jarvis', 'hey jarvis', 'ek kaam kr <name> ki chat khol', '<name> ko call laga', 'call <name>', 'scroll down', 'niche scroll kr', 'ss le', 'screenshot le', 'whatsapp khol', 'insta khol', 'isko msg bhej ki <text>'.")
+                appendLine("2. Set `isAddressedToJarvis`: true (unless clearly background noise with no speech).")
+                appendLine("3. Determine `actionType`:")
+                appendLine("   - `OPEN_APP_OR_DEEP_ACTION`: opening any app (WhatsApp, Instagram, Facebook, YouTube, Spotify, Settings, etc.), opening a contact's chat ('<name> ki chat khol' -> targetApp='whatsapp', appSubAction='SEARCH', targetQuery='<clean contact name ONLY, e.g. Sonu Bhaiya>'), sending a message ('<name> ko msg kr ki <text>' -> targetApp='whatsapp', appSubAction='MESSAGE', targetQuery='<clean contact name>', messageText='<text>'), or scrolling ('scroll down'/'scroll up').")
+                appendLine("   - `TAKE_SCREENSHOT`: if user says 'screenshot le', 'ss le', 'take screenshot', 'screen capture'.")
+                appendLine("   - `WAKE_UNLOCK`: if user asks to wake or unlock the phone.")
+                appendLine("   - `SLEEP_STOP`: if user says 'Jarvis stop', 'ruko', 'chup ho jao'.")
+                appendLine("   - `CONFIRM_ACTION`: if user says 'confirm', 'haan', 'yes', 'bhej de'.")
+                appendLine("   - `CANCEL_ACTION`: if user says 'cancel', 'mat kar', 'rehne de'.")
+                appendLine("   - `CREATE_NEW_NOTE` / `SAVE_NOTE` / `SEARCH_VAULT` / `TRIGGER_SKILL` ($compactSkillsSummary) / `TASK_RESPONSE`.")
+                appendLine("4. IMPORTANT: In `targetQuery`, put ONLY the clean person name or search term (e.g. 'Sonu Bhaiya' or 'Jassi'), stripping words like 'the', 'ek kaam kr', 'ki chat khol', 'ko call kr'.")
+                appendLine("5. Provide a concise 1-sentence `spokenResponse` in natural Hinglish/English (Vault files: $compactVaultSummary).")
             }
 
             val multimodalInput = content {
@@ -443,8 +442,9 @@ class GeminiService {
             }
 
             val (response, usedModel) = generateWithModelFallbackChain(
-                preferredModelName = preferredModelName,
-                schema = voiceActionSchema
+                preferredModelName = "gemini-2.5-flash",
+                schema = voiceActionSchema,
+                timeoutMs = 12_000L
             ) { model ->
                 model.generateContent(multimodalInput)
             }

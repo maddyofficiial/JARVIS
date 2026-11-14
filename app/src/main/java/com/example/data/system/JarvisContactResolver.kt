@@ -28,7 +28,12 @@ class JarvisContactResolver(private val context: Context) {
         "bhai" to listOf("bhai", "bhaiya", "bro", "brother"),
         "bro" to listOf("bro", "bhai", "bhaiya", "brother"),
         "sis" to listOf("sis", "didi", "sister", "behen"),
-        "didi" to listOf("didi", "sis", "sister", "behen")
+        "didi" to listOf("didi", "sis", "sister", "behen"),
+        "sonu" to listOf("sonu", "shonu", "sonoo", "soonu", "sonu bhaiya", "sonu bhai", "sonu ji", "sone"),
+        "shonu" to listOf("sonu", "shonu", "sonoo", "sonu bhaiya", "sonu bhai"),
+        "sonoo" to listOf("sonu", "sonoo", "shonu", "sonu bhaiya"),
+        "jassi" to listOf("jassi", "jassy", "jasi", "jaspreet", "jaspal", "jaswinder", "jassi bhai", "jassi paji"),
+        "jassy" to listOf("jassi", "jassy", "jasi", "jaspreet")
     )
 
     fun hasContactsPermission(): Boolean {
@@ -43,13 +48,13 @@ class JarvisContactResolver(private val context: Context) {
      * If the query already contains 7+ digits, returns it directly as a phone number.
      */
     fun resolveContact(queryNameOrNumber: String): ResolvedContact? {
-        val cleaned = queryNameOrNumber.trim()
-        if (cleaned.isEmpty()) return null
+        val rawTrimmed = queryNameOrNumber.trim()
+        if (rawTrimmed.isEmpty()) return null
 
-        val directDigits = cleaned.filter { it.isDigit() || it == '+' }
+        val directDigits = rawTrimmed.filter { it.isDigit() || it == '+' }
         if (directDigits.count { it.isDigit() } >= 7) {
             return ResolvedContact(
-                displayName = cleaned,
+                displayName = rawTrimmed,
                 phoneNumber = directDigits,
                 normalizedDigits = directDigits.filter { it.isDigit() },
                 matchConfidence = 1.0f
@@ -58,8 +63,28 @@ class JarvisContactResolver(private val context: Context) {
 
         if (!hasContactsPermission()) return null
 
+        val cleaned = com.example.data.voice.KeywordTriggerRouter.extractCleanContactName(rawTrimmed)
+            .ifBlank { rawTrimmed }
         val queryLower = cleaned.lowercase()
-        val candidateTerms = (nicknameAliases[queryLower] ?: listOf(queryLower)).distinct()
+        val honorificStripped = queryLower
+            .replace(Regex("\\b(bhaiya|bhaia|bhai|ji|sir|didi|bhabhi|bro|jaan|paji|paaji)\\b"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        val candidateTerms = buildList {
+            add(queryLower)
+            if (honorificStripped.isNotBlank() && honorificStripped != queryLower) {
+                add(honorificStripped)
+            }
+            nicknameAliases[queryLower]?.let { addAll(it) }
+            nicknameAliases[honorificStripped]?.let { addAll(it) }
+            // Also check first token aliases (e.g. "sonu bhaiya" -> first token "sonu")
+            val firstTok = honorificStripped.split(" ").firstOrNull().orEmpty()
+            if (firstTok.isNotBlank()) {
+                add(firstTok)
+                nicknameAliases[firstTok]?.let { addAll(it) }
+            }
+        }.distinct()
 
         val contacts = loadAllPhoneContacts()
         if (contacts.isEmpty()) return null
@@ -90,20 +115,72 @@ class JarvisContactResolver(private val context: Context) {
     private fun computeMatchScore(contactNameLower: String, candidateTerms: List<String>): Float {
         var maxScore = 0f
         val nameTokens = contactNameLower.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val contactPhonetic = computePhoneticSkeleton(contactNameLower)
+        val nameTokenPhonetics = nameTokens.map { computePhoneticSkeleton(it) }
 
         for (term in candidateTerms) {
-            val score = when {
+            val termTokens = term.split(Regex("\\s+")).filter { it.isNotBlank() }
+            val termPhonetic = computePhoneticSkeleton(term)
+
+            val exactOrSubstringScore = when {
                 contactNameLower == term -> 1.0f
-                nameTokens.any { it == term } -> 0.95f
-                contactNameLower.startsWith(term) -> 0.88f
-                nameTokens.any { it.startsWith(term) } -> 0.82f
-                contactNameLower.contains(term) -> 0.72f
-                term.length >= 3 && nameTokens.any { levenshteinDistance(it, term) <= 1 } -> 0.65f
+                nameTokens.any { it == term } -> 0.97f
+                termTokens.isNotEmpty() && termTokens.all { tt -> nameTokens.any { nt -> nt == tt } } -> 0.95f
+                contactPhonetic.isNotBlank() && contactPhonetic == termPhonetic -> 0.93f
+                termPhonetic.length >= 3 && nameTokenPhonetics.any { it == termPhonetic } -> 0.91f
+                contactNameLower.startsWith(term) -> 0.90f
+                termTokens.firstOrNull()?.let { firstTok ->
+                    firstTok.length >= 3 && nameTokens.firstOrNull() == firstTok
+                } == true -> 0.88f
+                nameTokens.any { it.startsWith(term) } -> 0.84f
+                term.length >= 3 && nameTokens.any { term.startsWith(it) && it.length >= 3 } -> 0.80f
+                contactNameLower.contains(term) -> 0.74f
+                term.length >= 3 && nameTokens.any { levenshteinDistance(it, term) <= 1 } -> 0.72f
+                term.length >= 4 && nameTokens.any { levenshteinDistance(it, term) <= 2 } -> 0.60f
                 else -> 0f
             }
+
+            // Compute Jaro-Winkler fuzzy score across full contact name and individual tokens
+            val fullJw = com.example.data.voice.KeywordTriggerRouter.jaroWinklerSimilarity(contactNameLower, term)
+            val tokenJw = nameTokens.maxOfOrNull { nt ->
+                com.example.data.voice.KeywordTriggerRouter.jaroWinklerSimilarity(nt, term)
+            } ?: 0f
+            val bestJw = maxOf(fullJw, tokenJw)
+            val fuzzyScore = if (bestJw >= 0.82f) bestJw * 0.90f else 0f
+
+            val score = maxOf(exactOrSubstringScore, fuzzyScore)
             if (score > maxScore) maxScore = score
         }
         return maxScore
+    }
+
+    /**
+     * Normalizes Hindi/English transliterated names into a phonetic skeleton so variations like
+     * "Sonu", "Shonu", "Sonoo", "Soonu" all map to "sunu" and "Jassi", "Jassy", "Jasi" map to "jasi".
+     */
+    private fun computePhoneticSkeleton(input: String): String {
+        var s = input.lowercase().trim()
+        s = s.replace("sh", "s")
+            .replace("bh", "b")
+            .replace("ph", "f")
+            .replace("kh", "k")
+            .replace("gh", "g")
+            .replace("ch", "c")
+            .replace("oo", "u")
+            .replace("ee", "i")
+            .replace("aa", "a")
+            .replace("y", "i")
+            .replace("z", "j")
+            .replace("v", "w")
+        val sb = StringBuilder()
+        var prevChar = '\u0000'
+        for (c in s) {
+            if (c.isLetterOrDigit() && c != prevChar) {
+                sb.append(c)
+                prevChar = c
+            }
+        }
+        return sb.toString()
     }
 
     private fun loadAllPhoneContacts(): List<Pair<String, String>> {

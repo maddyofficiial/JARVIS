@@ -496,55 +496,95 @@ class JarvisAccessibilityService : AccessibilityService() {
             return Result.failure(SecurityException("Blocked for privacy: Banking or password screen is protected."))
         }
 
-        val rootNode = rootInActiveWindow
-        if (rootNode != null) {
-            val nodeAction = when (direction) {
-                ScrollDirection.DOWN, ScrollDirection.RIGHT -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                ScrollDirection.UP, ScrollDirection.LEFT -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-            }
-            val scrollableTarget = findFirstScrollableNode(rootNode, depth = 0)
-            if (scrollableTarget != null && scrollableTarget.performAction(nodeAction)) {
-                return Result.success("Scrolled ${direction.name.lowercase()}")
-            }
+        val nodeAction = when (direction) {
+            ScrollDirection.DOWN, ScrollDirection.RIGHT -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            ScrollDirection.UP, ScrollDirection.LEFT -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
         }
 
+        var gestureDispatched = false
+
+        // 1. Primary: Always dispatch a real physical finger swipe gesture on API 24+ so Reels, Shorts, WhatsApp, Chrome, and feeds physically scroll
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val metrics = resources.displayMetrics
-            val cx = metrics.widthPixels * 0.5f
-            val cy = metrics.heightPixels * 0.5f
-            val deltaY = metrics.heightPixels * 0.30f
-            val deltaX = metrics.widthPixels * 0.30f
+            val width = metrics.widthPixels.toFloat().coerceAtLeast(720f)
+            val height = metrics.heightPixels.toFloat().coerceAtLeast(1280f)
+            val cx = width * 0.50f
+            val cy = height * 0.52f
 
             val path = Path().apply {
                 when (direction) {
                     ScrollDirection.DOWN -> {
-                        moveTo(cx, cy + deltaY)
-                        lineTo(cx, cy - deltaY)
+                        // Finger swipes UP from 78% height to 20% height to scroll content DOWN
+                        moveTo(cx, height * 0.78f)
+                        lineTo(cx, height * 0.20f)
                     }
                     ScrollDirection.UP -> {
-                        moveTo(cx, cy - deltaY)
-                        lineTo(cx, cy + deltaY)
+                        // Finger swipes DOWN from 22% height to 78% height to scroll content UP
+                        moveTo(cx, height * 0.22f)
+                        lineTo(cx, height * 0.78f)
                     }
                     ScrollDirection.LEFT -> {
-                        moveTo(cx - deltaX, cy)
-                        lineTo(cx + deltaX, cy)
+                        moveTo(width * 0.18f, cy)
+                        lineTo(width * 0.82f, cy)
                     }
                     ScrollDirection.RIGHT -> {
-                        moveTo(cx + deltaX, cy)
-                        lineTo(cx - deltaX, cy)
+                        moveTo(width * 0.82f, cy)
+                        lineTo(width * 0.18f, cy)
                     }
                 }
             }
 
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 290L)
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            val dispatched = dispatchGesture(gesture, null, null)
-            if (dispatched) {
-                return Result.success("Scrolled ${direction.name.lowercase()}")
+            gestureDispatched = dispatchGesture(gesture, null, null)
+        }
+
+        // 2. Backup: If gesture could not be dispatched, perform semantic scroll on the deepest vertical scrollable node
+        var nodeScrolled = false
+        if (!gestureDispatched) {
+            val rootNode = rootInActiveWindow
+            if (rootNode != null) {
+                val scrollableTarget = findFirstScrollableNode(rootNode, depth = 0)
+                if (scrollableTarget != null) {
+                    nodeScrolled = scrollableTarget.performAction(nodeAction)
+                }
             }
         }
 
-        return Result.failure(IllegalStateException("No scrollable container found on current screen."))
+        return if (gestureDispatched || nodeScrolled) {
+            Result.success("Scrolled ${direction.name.lowercase()}")
+        } else {
+            Result.failure(IllegalStateException("No scrollable container found on current screen."))
+        }
+    }
+
+    /**
+     * Automatically clicks the Dial / Call / SIM 1 button if the system Dialer or dual-SIM dialog is shown.
+     */
+    fun autoClickDialerCallButton(scope: CoroutineScope) {
+        scope.launch {
+            delay(750L)
+            if (isCurrentWindowSensitive()) return@launch
+            val root = rootInActiveWindow ?: return@launch
+            val pkg = root.packageName?.toString()?.lowercase().orEmpty()
+            if (pkg.contains("dialer") || pkg.contains("contacts") || pkg.contains("telecom") || pkg.contains("phone") || pkg.contains("incallui")) {
+                val callBtn = findNodeByTextOrDescription(
+                    root,
+                    listOf(
+                        "dialpad_floating_action_button",
+                        "call_button",
+                        "sim 1",
+                        "sim1",
+                        "make call",
+                        "dial"
+                    ),
+                    depth = 0
+                )
+                if (callBtn != null) {
+                    clickNodeOrParent(callBtn)
+                }
+            }
+        }
     }
 
     /**
@@ -718,19 +758,52 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Searches for [contactName] inside the currently open messaging app (WhatsApp, Instagram, Telegram),
-     * clicks the matching contact row to open their chat, and optionally types & sends [messageToSend].
+     * Opens [contactName]'s chat inside WhatsApp / Instagram / Telegram and optionally sends [messageToSend].
+     * 1. Cleans [contactName] via [com.example.data.voice.KeywordTriggerRouter.extractCleanContactName]
+     *    so phrases like "ek kaam kr sonu bhaiya ki chat khol" become exact "sonu bhaiya".
+     * 2. First checks Android Contacts via [JarvisContactResolver]: if the contact has a phone number
+     *    and WhatsApp is target/active, opens their chat directly via `https://wa.me/<digits>` in 0.2s!
+     * 3. Otherwise searches the clean contact name in the app's search bar and clicks the top matching contact row.
      */
     fun openChatInActiveMessagingApp(
         contactName: String,
         messageToSend: String = "",
         scope: CoroutineScope
     ) {
-        val cleanName = contactName.trim()
+        val cleanName = com.example.data.voice.KeywordTriggerRouter.extractCleanContactName(contactName)
+            .ifBlank { contactName.trim() }
         if (cleanName.isEmpty()) return
 
         scope.launch {
             if (isCurrentWindowSensitive()) return@launch
+
+            val activePkg = rootInActiveWindow?.packageName?.toString()?.lowercase().orEmpty()
+            val isOtherSocialApp = activePkg.contains("instagram") || activePkg.contains("telegram") || activePkg.contains("facebook")
+
+            // Fast-path: If contact is in Android Contacts and we're targeting WhatsApp, jump straight into their chat via wa.me!
+            if (!isOtherSocialApp) {
+                val resolved = runCatching { JarvisContactResolver(this@JarvisAccessibilityService).resolveContact(cleanName) }.getOrNull()
+                if (resolved != null && resolved.normalizedDigits.length >= 10) {
+                    val encodedMsg = if (messageToSend.isNotBlank()) "?text=${android.net.Uri.encode(messageToSend)}" else ""
+                    val waUri = android.net.Uri.parse("https://wa.me/${resolved.normalizedDigits}$encodedMsg")
+                    val directOpened = runCatching {
+                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, waUri).apply {
+                            setPackage("com.whatsapp")
+                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        true
+                    }.getOrDefault(false)
+
+                    if (directOpened) {
+                        if (messageToSend.isNotBlank()) {
+                            delay(1100L)
+                            runCatching { clickSendButtonInActiveApp() }
+                        }
+                        return@launch
+                    }
+                }
+            }
 
             // Step 1: Tap the Search icon or search bar in WhatsApp / Instagram
             val root1 = rootInActiveWindow
@@ -745,9 +818,9 @@ class JarvisAccessibilityService : AccessibilityService() {
                 }
             }
 
-            delay(650L)
+            delay(600L)
 
-            // Step 2: Type contactName into the focused search EditText
+            // Step 2: Type ONLY the clean contactName into the focused search EditText
             val root2 = rootInActiveWindow
             if (root2 != null && !isCurrentWindowSensitive()) {
                 val searchEdit = findFirstEditableNonSensitiveNode(root2, depth = 0)
@@ -760,12 +833,14 @@ class JarvisAccessibilityService : AccessibilityService() {
                 }
             }
 
-            delay(950L)
+            delay(900L)
 
-            // Step 3: Find the first non-editable result item matching contactName and click it
+            // Step 3: Find the first non-editable result item matching cleanName (or its primary first name token) and click it
             val root3 = rootInActiveWindow
             if (root3 != null && !isCurrentWindowSensitive()) {
+                val firstToken = cleanName.lowercase().split(Regex("\\s+")).firstOrNull { it.length >= 2 }.orEmpty()
                 val resultNode = findContactResultNode(root3, cleanName.lowercase(), depth = 0)
+                    ?: (if (firstToken.isNotBlank()) findContactResultNode(root3, firstToken, depth = 0) else null)
                 if (resultNode != null) {
                     clickNodeOrParent(resultNode)
                 }
@@ -790,7 +865,8 @@ class JarvisAccessibilityService : AccessibilityService() {
             val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
             val viewId = node.viewIdResourceName?.lowercase().orEmpty()
             if ((text.contains(targetNameLower) || desc.contains(targetNameLower)) &&
-                !viewId.contains("search_src_text")
+                !viewId.contains("search_src_text") &&
+                !viewId.contains("search_input")
             ) {
                 return node
             }

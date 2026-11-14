@@ -332,7 +332,7 @@ object KeywordTriggerRouter {
         if ((lower.contains("lock screen") || lower.contains("phone lock") || lower.contains("lock phone") || lower.contains("screen lock") || lower == "lock kr" || lower == "lock karo") && !lower.contains("unlock")) {
             return KeywordTriggerAction.SystemNavigation("LOCK_SCREEN")
         }
-        if (lower.contains("scroll") || lower.contains("swipe")) {
+        if (lower.contains("scroll") || lower.contains("swipe") || lower == "niche kr" || lower == "neeche kr" || lower == "upar kr") {
             val nav = when {
                 lower.contains("auto") || lower.contains("cruise") -> "CRUISE_SCROLL"
                 lower.contains("up") || lower.contains("upar") -> "SCROLL_UP"
@@ -359,12 +359,14 @@ object KeywordTriggerRouter {
             return KeywordTriggerAction.SetVolumeOrRinger(volumePercent = targetVol)
         }
 
-        // 11b. In-App Chat Opening & Message Sending ("Aman ki chat khol", "isko msg bhej ki...", "msg bhej...")
-        if (lower.contains("chat khol") || (lower.contains("open ") && lower.contains(" chat"))) {
-            val contact = cleaned
-                .replace(Regex("(?i)(ek kaam kr|bhai|zara|ki chat khol de|ki chat khol|ka chat khol|chat khol de|chat khol|open|chat|with|of|on whatsapp|on insta|karo|kr|de)"), " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
+        // 11b. In-App Chat Opening & Message Sending ("Sonu Bhaiya ki chat khol", "isko msg bhej ki...", "msg bhej...")
+        if (lower.contains("chat khol") ||
+            lower.contains("chat open") ||
+            lower.contains("chat lagao") ||
+            lower.contains("chat nikal") ||
+            (lower.contains("open ") && lower.contains(" chat"))
+        ) {
+            val contact = extractCleanContactName(cleaned)
             if (contact.isNotBlank()) {
                 return KeywordTriggerAction.InAppChatOrSend(contactName = contact, messageText = "")
             }
@@ -390,18 +392,19 @@ object KeywordTriggerRouter {
             }
         }
 
-        // 11c. Direct Call ("call Rahul", "Rahul ko call kr", "phone mila", "call mila")
+        // 11c. Direct Call ("call Jassi", "Calling the Jassi", "Sonu ko call kr", "phone mila", "call mila", "call laga", "baat kara")
         if (lower.startsWith("call ") ||
+            lower.startsWith("calling ") ||
             lower.contains(" ko call") ||
             lower.contains("call mila") ||
+            lower.contains("call laga") ||
             lower.contains("phone mila") ||
+            lower.contains("phone laga") ||
             lower.contains("number mila") ||
+            lower.contains("se baat kara") ||
             lower.startsWith("dial ")
         ) {
-            val target = cleaned
-                .replace(Regex("(?i)(ek kaam kr|bhai|tu|zara|call|phone|number|dial|ko|par|pe|karo|kr|de|laga|lagao|mila|milao)"), " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
+            val target = extractCleanContactName(cleaned)
             if (target.isNotBlank()) {
                 return KeywordTriggerAction.DirectCall(targetNameOrNumber = target)
             }
@@ -555,9 +558,17 @@ object KeywordTriggerRouter {
         if (lower.contains("story") || lower.contains("status")) {
             return KeywordTriggerAction.OpenAppOrDeepAction(appName = "whatsapp", subAction = "STORY")
         }
+        if (lower.contains("chat khol") || lower.contains("chat open") || (lower.contains("open ") && lower.contains(" chat"))) {
+            val contact = extractCleanContactName(cleaned)
+            return KeywordTriggerAction.OpenAppOrDeepAction(
+                appName = "whatsapp",
+                subAction = if (contact.isNotBlank()) "SEARCH" else "OPEN",
+                queryOrTarget = contact
+            )
+        }
         if (lower.contains("msg") || lower.contains("message") || lower.contains("bhej") || lower.contains("send") || lower.contains("bol")) {
             val stripped = cleaned
-                .replace(Regex("(?i)(ek kaam kr|tu|bhai|whatsapp|whats app|khol k|khol ke|khol|open|pr|par|pe|mein|on)"), " ")
+                .replace(Regex("(?i)\\b(ek|kaam|kr|kar|karo|tu|whatsapp|whats|app|khol|open|pr|par|pe|mein|on)\\b"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
 
@@ -565,9 +576,7 @@ object KeywordTriggerRouter {
             val sayingMatch = Regex("(?i)^(?:send\\s+message\\s+to|message\\s+to|msg\\s+to|to)?\\s*([a-zA-Z0-9+\\s]{2,25}?)\\s+(?:saying|that|ki|bol ki|likh ki|msg kr|message kar|msg kar|bhej)\\s+(.+)$")
                 .find(stripped)
             if (sayingMatch != null) {
-                val recipient = sayingMatch.groupValues[1]
-                    .replace(Regex("(?i)\\b(ko|to|for|msg|message|send)\\b"), " ")
-                    .trim()
+                val recipient = extractCleanContactName(sayingMatch.groupValues[1])
                 val body = sayingMatch.groupValues[2].trim()
                 return KeywordTriggerAction.OpenAppOrDeepAction(
                     appName = "whatsapp",
@@ -577,11 +586,11 @@ object KeywordTriggerRouter {
                 )
             }
 
-            val koMatch = Regex("(?i)^([a-zA-Z0-9+]{2,20})\\s+ko\\s+(.+)$").find(stripped)
+            val koMatch = Regex("(?i)^([a-zA-Z0-9+\\s]{2,25}?)\\s+\\bko\\b\\s+(.+)$").find(stripped)
             if (koMatch != null) {
-                val recipient = koMatch.groupValues[1].trim()
+                val recipient = extractCleanContactName(koMatch.groupValues[1])
                 val body = koMatch.groupValues[2]
-                    .replace(Regex("(?i)^(msg|message|bhej|bhejo|send|karo|kr|de|ki)\\s*"), "")
+                    .replace(Regex("(?i)^\\b(msg|message|bhej|bhejo|send|karo|kr|de|ki)\\b\\s*"), "")
                     .trim()
                 return KeywordTriggerAction.OpenAppOrDeepAction(
                     appName = "whatsapp",
@@ -598,15 +607,12 @@ object KeywordTriggerRouter {
             return KeywordTriggerAction.OpenAppOrDeepAction(
                 appName = "whatsapp",
                 subAction = "MESSAGE",
-                queryOrTarget = payload,
+                queryOrTarget = extractCleanContactName(payload).ifBlank { payload },
                 messageText = payload
             )
         }
         if (lower.contains("search") || lower.contains("dhoond")) {
-            val q = cleaned
-                .replace(Regex("(?i)(whatsapp|whats app|khol|open|search|karo|kr|de|par|pr)"), " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
+            val q = extractCleanContactName(cleaned)
             return KeywordTriggerAction.OpenAppOrDeepAction(
                 appName = "whatsapp",
                 subAction = "SEARCH",
@@ -624,10 +630,7 @@ object KeywordTriggerRouter {
             return KeywordTriggerAction.OpenAppOrDeepAction(appName = "facebook", subAction = "MESSAGE")
         }
         if (lower.contains("search")) {
-            val q = cleaned
-                .replace(Regex("(?i)(facebook|fb|khol|open|search|karo|kr|de|par|pr)"), " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
+            val q = extractCleanContactName(cleaned)
             return KeywordTriggerAction.OpenAppOrDeepAction(
                 appName = "facebook",
                 subAction = "SEARCH",
@@ -646,7 +649,7 @@ object KeywordTriggerRouter {
         }
         if (lower.contains(" khol") || lower.endsWith(" chala") || lower.endsWith(" chalao")) {
             val targetApp = cleaned
-                .replace(Regex("(?i)(ek kaam kr|tu|bhai|ذرا|zara|app|khol de|khol do|kholo|khol|chala de|chalao|chala|karo|kr)"), " ")
+                .replace(Regex("(?i)\\b(ek|kaam|kr|kar|karo|tu|bhai|zara|app|khol|de|do|kholo|chala|chalao)\\b"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
             if (targetApp.isNotBlank()) {
@@ -658,5 +661,139 @@ object KeywordTriggerRouter {
             return KeywordTriggerAction.OpenAppOrDeepAction(appName = "settings", subAction = "OPEN", queryOrTarget = lower)
         }
         return null
+    }
+
+    /**
+     * Canonical phonetic dictionary for frequent Hindi/English contact names so ASR variations
+     * (like "shonu", "sonoo", "sonu iya", "sone" -> "Sonu", or "jassy", "jasi" -> "Jassi")
+     * are normalized with fuzzy string matching before contact lookup or in-app search.
+     */
+    private val canonicalContactTokenMap = mapOf(
+        "sonu" to "Sonu",
+        "shonu" to "Sonu",
+        "sonoo" to "Sonu",
+        "soonu" to "Sonu",
+        "sone" to "Sonu",
+        "sona" to "Sonu",
+        "monu" to "Monu",
+        "mohnu" to "Monu",
+        "jassi" to "Jassi",
+        "jassy" to "Jassi",
+        "jasi" to "Jassi",
+        "jassie" to "Jassi",
+        "bhaiya" to "Bhaiya",
+        "bhaia" to "Bhaiya",
+        "bhayia" to "Bhaiya",
+        "bhaiyaa" to "Bhaiya",
+        "iya" to "Bhaiya", // Repairs prior substring corruption ("sonu iya" -> "Sonu Bhaiya")
+        "rohit" to "Rohit",
+        "rahul" to "Rahul",
+        "aman" to "Aman",
+        "ankit" to "Ankit",
+        "papa" to "Papa",
+        "mummy" to "Mummy"
+    )
+
+    /**
+     * Extracts ONLY the clean contact name (e.g., "Sonu Bhaiya", "Sonu", "Jassi", "Rahul") from a spoken
+     * English/Hindi/Hinglish phrase like "ek kaam kr sonu bhaiya ki chat khol" or "calling the jassi".
+     * Uses strict `\b` word boundaries so "bhaiya" is NEVER corrupted into "iya" by matching "bhai",
+     * strips punctuation and filler tokens completely, and performs fuzzy token normalization so
+     * variations of "Sonu" or "Jassi" are accurately resolved.
+     */
+    fun extractCleanContactName(rawPhrase: String): String {
+        val withoutPunct = rawPhrase
+            .replace(Regex("[.,!?;:\"'()\\[\\]\\-_]"), " ")
+            .trim()
+        val withoutLeadingGreeting = withoutPunct
+            .replace(Regex("(?i)^\\b(hey|hi|hello|ok|oye|sun|suno|jarvis|jarves|jarviz|javis|bhai|yaar|bro|sir)\\b\\s+"), "")
+            .trim()
+        val stripped = withoutLeadingGreeting
+            .replace(
+                Regex(
+                    "(?i)\\b(ek|kaam|kar|karo|kr|karde|karna|krna|tu|tum|aap|zara|please|plz|yaar|" +
+                        "bnde|bande|banda|ki|ka|ke|ko|se|me|mein|par|pe|pr|on|in|with|of|for|the|a|an|to|" +
+                        "chat|chats|khol|kholo|kholna|kholde|open|search|dhoond|dhoondo|nikal|nikalo|" +
+                        "whatsapp|whats|app|insta|instagram|facebook|fb|call|calling|phone|dial|" +
+                        "mila|milao|milana|laga|lagao|lagana|number|mobile|baat|kara|karao|msg|message|bhej|bhejo|send|" +
+                        "aur|and|de|do|hai|h|wali|wala)\\b"
+                ),
+                " "
+            )
+            .replace(Regex("(?i)^\\bbhai\\b\\s+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        if (stripped.isBlank()) return ""
+
+        // Fuzzy normalize each token against known contact tokens (e.g. "shonu" / "sonoo" -> "Sonu", "iya" -> "Bhaiya")
+        val normalizedTokens = stripped.split(" ").mapNotNull { rawToken ->
+            val lowerTok = rawToken.lowercase().trim()
+            if (lowerTok.isBlank()) return@mapNotNull null
+            canonicalContactTokenMap[lowerTok]?.let { return@mapNotNull it }
+
+            // Check Jaro-Winkler / edit distance against canonical names like "sonu", "jassi", "bhaiya"
+            var bestCanonical: String? = null
+            var bestSim = 0f
+            for ((variantKey, canonicalVal) in canonicalContactTokenMap) {
+                if (variantKey.length >= 4 && lowerTok.length >= 3) {
+                    val sim = jaroWinklerSimilarity(lowerTok, variantKey)
+                    if (sim >= 0.88f && sim > bestSim) {
+                        bestSim = sim
+                        bestCanonical = canonicalVal
+                    }
+                }
+            }
+            bestCanonical ?: rawToken
+        }
+
+        return normalizedTokens.joinToString(" ").trim()
+    }
+
+    /**
+     * Jaro-Winkler string similarity (0.0 to 1.0) for fuzzy contact name matching in natural language intents.
+     */
+    fun jaroWinklerSimilarity(s1: String, s2: String): Float {
+        val a = s1.lowercase().trim()
+        val b = s2.lowercase().trim()
+        if (a == b) return 1.0f
+        if (a.isEmpty() || b.isEmpty()) return 0.0f
+
+        val matchDistance = (maxOf(a.length, b.length) / 2) - 1
+        val aMatches = BooleanArray(a.length)
+        val bMatches = BooleanArray(b.length)
+        var matches = 0
+        var transpositions = 0
+
+        for (i in a.indices) {
+            val start = maxOf(0, i - matchDistance)
+            val end = minOf(i + matchDistance + 1, b.length)
+            for (j in start until end) {
+                if (bMatches[j]) continue
+                if (a[i] != b[j]) continue
+                aMatches[i] = true
+                bMatches[j] = true
+                matches++
+                break
+            }
+        }
+        if (matches == 0) return 0.0f
+
+        var k = 0
+        for (i in a.indices) {
+            if (!aMatches[i]) continue
+            while (!bMatches[k]) k++
+            if (a[i] != b[k]) transpositions++
+            k++
+        }
+
+        val m = matches.toFloat()
+        val jaro = ((m / a.length) + (m / b.length) + ((m - transpositions / 2f) / m)) / 3f
+        var prefix = 0
+        val maxPrefix = minOf(4, minOf(a.length, b.length))
+        for (i in 0 until maxPrefix) {
+            if (a[i] == b[i]) prefix++ else break
+        }
+        return (jaro + prefix * 0.1f * (1f - jaro)).coerceIn(0f, 1f)
     }
 }

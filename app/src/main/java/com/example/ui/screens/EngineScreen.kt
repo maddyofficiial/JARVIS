@@ -222,11 +222,18 @@ fun EngineScreen(
 
     val activeCoreState = when {
         uiState.pendingConfirmation != null -> JarvisCoreState.CONFIRMATION
-        uiState.isRecordingAudio -> JarvisCoreState.LISTENING
+        uiState.isRecordingAudio || (uiState.recordingAudioLevel > 0.05f && !uiState.isSpeakingTts) ->
+            JarvisCoreState.LISTENING
         uiState.isGenerating || uiState.isProcessingVoiceCommand -> JarvisCoreState.THINKING
         uiState.isSpeakingTts || uiState.isLiveConnected -> JarvisCoreState.SPEAKING
         !uiState.hardwareTelemetry.isOnline || uiState.errorBanner != null -> JarvisCoreState.OFFLINE_OR_ERROR
         else -> JarvisCoreState.STANDBY
+    }
+
+    LaunchedEffect(uiState.lastKeywordTriggerLabel) {
+        if (!uiState.lastKeywordTriggerLabel.isNullOrBlank()) {
+            animationManager.triggerActionConfirmationHaptic(hostView)
+        }
     }
 
     LaunchedEffect(messages.size, uiState.streamingText) {

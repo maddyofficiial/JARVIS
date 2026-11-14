@@ -208,6 +208,11 @@ class JarvisAudioRecorderAndTts(
                 val startTimeMs = System.currentTimeMillis()
                 var hasDetectedSpeech = false
                 var lastSpeechTimestampMs = startTimeMs
+                val amplitudeFilter = MovingAverageAmplitudeFilter(
+                    windowSize = 5,
+                    baseWakeThresholdRms = SPEECH_RMS_THRESHOLD,
+                    snrMultiplier = 2.0f
+                )
 
                 try {
                     while (isActive && _isRecording.value) {
@@ -215,19 +220,31 @@ class JarvisAudioRecorderAndTts(
                         if (shortsRead > 0) {
                             byteChunk.clear()
                             var sumSquares = 0.0
+                            var zeroCrossings = 0
+                            var prevSample: Short = 0
                             for (i in 0 until shortsRead) {
                                 val sample = readBuffer[i]
                                 byteChunk.putShort(sample)
                                 sumSquares += sample.toDouble() * sample.toDouble()
+                                if (i > 0 && ((sample >= 0 && prevSample < 0) || (sample < 0 && prevSample >= 0))) {
+                                    zeroCrossings++
+                                }
+                                prevSample = sample
                             }
                             synchronized(pcmOutputBuffer) {
                                 pcmOutputBuffer.write(byteChunk.array(), 0, shortsRead * 2)
                             }
                             val rms = (sqrt(sumSquares / shortsRead) / 32768.0).toFloat()
-                            _audioLevel.value = (rms * 4.5f).coerceIn(0.05f, 1f)
+                            val zcr = zeroCrossings.toFloat() / shortsRead.toFloat()
+                            val isSpeechFrame = amplitudeFilter.isRobustSpeechFrame(
+                                rawRms = rms,
+                                zeroCrossingRate = zcr,
+                                isSpeechAlreadyActive = hasDetectedSpeech
+                            )
+                            _audioLevel.value = amplitudeFilter.getNormalizedVisualAmplitude().coerceIn(0.05f, 1f)
 
                             val now = System.currentTimeMillis()
-                            if (rms >= SPEECH_RMS_THRESHOLD) {
+                            if (isSpeechFrame) {
                                 hasDetectedSpeech = true
                                 lastSpeechTimestampMs = now
                             }

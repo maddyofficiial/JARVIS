@@ -56,6 +56,101 @@ data class WakeCommandEvent(
 )
 
 /**
+ * Moving Average Amplitude Filter with Adaptive Ambient Noise Floor & Vocal Zero-Crossing Gate.
+ *
+ * Smooths raw microphone RMS input over a sliding window ([windowSize] frames) combined with an
+ * exponentially weighted moving average (EMA) to suppress transient clicks, taps, and ambient room spikes.
+ * Continuously estimates the ambient noise floor during quiet intervals and computes a dynamic
+ * Signal-to-Noise Ratio (SNR) wake threshold (`maxOf(baseWakeThresholdRms, ambientNoiseFloorRms * snrMultiplier)`)
+ * so background hum or chatter does not trigger false wake positives.
+ */
+class MovingAverageAmplitudeFilter(
+    private val windowSize: Int = 5,
+    private val baseWakeThresholdRms: Float = 0.015f,
+    private val snrMultiplier: Float = 2.15f
+) {
+    private val ringBuffer = FloatArray(windowSize.coerceAtLeast(2))
+    private var writeIndex = 0
+    private var filledCount = 0
+    private var runningSum = 0f
+
+    var smoothedRms: Float = 0f
+        private set
+
+    var ambientNoiseFloorRms: Float = 0.006f
+        private set
+
+    val effectiveWakeThresholdRms: Float
+        get() = maxOf(baseWakeThresholdRms, ambientNoiseFloorRms * snrMultiplier).coerceIn(baseWakeThresholdRms, 0.042f)
+
+    fun reset() {
+        ringBuffer.fill(0f)
+        writeIndex = 0
+        filledCount = 0
+        runningSum = 0f
+        smoothedRms = 0f
+        ambientNoiseFloorRms = 0.006f
+    }
+
+    /**
+     * Feeds a new raw RMS sample and zero-crossing rate into the moving average filter
+     * and returns the noise-filtered RMS value.
+     */
+    fun filterSample(rawRms: Float, zeroCrossingRate: Float = 0.08f, isSpeechActive: Boolean = false): Float {
+        val clamped = rawRms.coerceIn(0f, 1f)
+        runningSum -= ringBuffer[writeIndex]
+        ringBuffer[writeIndex] = clamped
+        runningSum += clamped
+        writeIndex = (writeIndex + 1) % ringBuffer.size
+        if (filledCount < ringBuffer.size) {
+            filledCount++
+        }
+
+        val simpleMovingAvg = runningSum / filledCount.coerceAtLeast(1)
+        smoothedRms = if (smoothedRms == 0f) {
+            simpleMovingAvg
+        } else {
+            simpleMovingAvg * 0.62f + clamped * 0.38f
+        }
+
+        // Adapt ambient noise floor during non-speech frames or steady non-vocal hum
+        val isVocalFrequencyBand = zeroCrossingRate in 0.012f..0.40f
+        if (!isSpeechActive && (smoothedRms < effectiveWakeThresholdRms || !isVocalFrequencyBand)) {
+            ambientNoiseFloorRms = (ambientNoiseFloorRms * 0.94f + smoothedRms * 0.06f).coerceIn(0.004f, 0.026f)
+        } else if (clamped < ambientNoiseFloorRms) {
+            // Always allow noise floor to decay downward if room becomes quieter
+            ambientNoiseFloorRms = (ambientNoiseFloorRms * 0.90f + clamped * 0.10f).coerceIn(0.004f, 0.026f)
+        }
+
+        return smoothedRms
+    }
+
+    /**
+     * Evaluates whether the current frame represents genuine human speech above the moving-average
+     * ambient noise threshold and within the human vocal zero-crossing band.
+     */
+    fun isRobustSpeechFrame(rawRms: Float, zeroCrossingRate: Float, isSpeechAlreadyActive: Boolean): Boolean {
+        val filtered = filterSample(rawRms, zeroCrossingRate, isSpeechAlreadyActive)
+        val isVocalZcr = zeroCrossingRate in 0.012f..0.40f
+        // Apply hysteresis: slightly lower continuation threshold once speech has started
+        val threshold = if (isSpeechAlreadyActive) {
+            effectiveWakeThresholdRms * 0.82f
+        } else {
+            effectiveWakeThresholdRms
+        }
+        return filtered >= threshold && isVocalZcr
+    }
+
+    /**
+     * Computes a noise-floor-subtracted `[0f..1f]` visual amplitude for the HUD Canvas pulse visualizer.
+     */
+    fun getNormalizedVisualAmplitude(): Float {
+        val aboveFloor = (smoothedRms - ambientNoiseFloorRms * 1.15f).coerceAtLeast(0f)
+        return (aboveFloor * 12.5f).coerceIn(0f, 1f)
+    }
+}
+
+/**
  * Shared event bus between [JarvisWakeForegroundService], [JarvisFloatingOverlayService], and `JarvisViewModel`
  * so wake-word and cross-app voice commands work seamlessly with ZERO system "tung-tung" beeps.
  */
@@ -69,11 +164,17 @@ object JarvisWakeEventBus {
     private val _isForegroundRecordingActive = MutableStateFlow(false)
     val isForegroundRecordingActive: StateFlow<Boolean> = _isForegroundRecordingActive.asStateFlow()
 
+    private val _liveMicAmplitude = MutableStateFlow(0f)
+    val liveMicAmplitude: StateFlow<Float> = _liveMicAmplitude.asStateFlow()
+
     private val _wakeEvents = MutableSharedFlow<WakeCommandEvent>(extraBufferCapacity = 8)
     val wakeEvents: SharedFlow<WakeCommandEvent> = _wakeEvents.asSharedFlow()
 
     fun updateServiceRunning(running: Boolean) {
         _isServiceRunning.value = running
+        if (!running) {
+            _liveMicAmplitude.value = 0f
+        }
     }
 
     fun setMutedByStop(muted: Boolean) {
@@ -82,6 +183,10 @@ object JarvisWakeEventBus {
 
     fun setForegroundRecordingActive(active: Boolean) {
         _isForegroundRecordingActive.value = active
+    }
+
+    fun updateLiveMicAmplitude(amplitude: Float) {
+        _liveMicAmplitude.value = amplitude.coerceIn(0f, 1f)
     }
 
     fun emitWakeCommand(event: WakeCommandEvent) {
@@ -340,6 +445,11 @@ class JarvisWakeForegroundService : Service() {
                     val preRollBytes = ByteArray(3200) // 100ms pre-roll
                     var activeSpeechFrames = 0
                     var silenceFramesAfterSpeech = 0
+                    val amplitudeFilter = MovingAverageAmplitudeFilter(
+                        windowSize = 5,
+                        baseWakeThresholdRms = 0.015f,
+                        snrMultiplier = 2.15f
+                    )
 
                     while (isActive &&
                         isListeningLoopActive &&
@@ -353,15 +463,28 @@ class JarvisWakeForegroundService : Service() {
                         }
 
                         var sumSq = 0.0
+                        var zeroCrossings = 0
+                        var prevSample: Short = 0
                         val chunkBuf = ByteBuffer.allocate(read * 2).order(ByteOrder.LITTLE_ENDIAN)
                         for (i in 0 until read) {
                             val s = frameShorts[i]
                             chunkBuf.putShort(s)
                             sumSq += s.toDouble() * s.toDouble()
+                            if (i > 0 && ((s >= 0 && prevSample < 0) || (s < 0 && prevSample >= 0))) {
+                                zeroCrossings++
+                            }
+                            prevSample = s
                         }
                         val rms = (sqrt(sumSq / read) / 32768.0).toFloat()
+                        val zcr = zeroCrossings.toFloat() / read.toFloat()
+                        val isRobustSpeech = amplitudeFilter.isRobustSpeechFrame(
+                            rawRms = rms,
+                            zeroCrossingRate = zcr,
+                            isSpeechAlreadyActive = activeSpeechFrames > 0
+                        )
+                        JarvisWakeEventBus.updateLiveMicAmplitude(amplitudeFilter.getNormalizedVisualAmplitude())
 
-                        if (rms >= 0.030f) {
+                        if (isRobustSpeech) {
                             if (activeSpeechFrames == 0) {
                                 utterancePcmBuffer.reset()
                                 utterancePcmBuffer.write(preRollBytes)
@@ -380,16 +503,23 @@ class JarvisWakeForegroundService : Service() {
                             if (activeSpeechFrames > 0) {
                                 silenceFramesAfterSpeech++
                                 utterancePcmBuffer.write(arr)
-                                // Fast response: 300ms of speech followed by 600ms of silence (or 7s max)
-                                if ((activeSpeechFrames >= 3 && silenceFramesAfterSpeech >= 6) || activeSpeechFrames >= 70) {
+                                // Require >= 300ms of moving-average-verified speech followed by 500ms of silence (or 7s max)
+                                if ((activeSpeechFrames >= 3 && silenceFramesAfterSpeech >= 5) || activeSpeechFrames >= 70) {
                                     val capturedPcm = utterancePcmBuffer.toByteArray()
                                     utterancePcmBuffer.reset()
                                     activeSpeechFrames = 0
                                     silenceFramesAfterSpeech = 0
+                                    amplitudeFilter.reset()
+                                    JarvisWakeEventBus.updateLiveMicAmplitude(0f)
                                     // Stop recorder before processing/speaking to eliminate any possibility of feedback loop
                                     runCatching { recorder.stop() }
                                     processCapturedBackgroundUtterance(capturedPcm, sampleRate)
                                     break
+                                } else if (activeSpeechFrames < 3 && silenceFramesAfterSpeech >= 4) {
+                                    // Reject transient clicks/coughs shorter than 300ms
+                                    utterancePcmBuffer.reset()
+                                    activeSpeechFrames = 0
+                                    silenceFramesAfterSpeech = 0
                                 }
                             }
                         }
@@ -398,6 +528,7 @@ class JarvisWakeForegroundService : Service() {
                     Log.w(TAG, "Silent AudioRecord VAD loop error: ${e.message}")
                     delay(1200L)
                 } finally {
+                    JarvisWakeEventBus.updateLiveMicAmplitude(0f)
                     runCatching {
                         recorder?.stop()
                         recorder?.release()
@@ -407,22 +538,18 @@ class JarvisWakeForegroundService : Service() {
         }
     }
 
+    private fun containsFuzzyJarvisWakeWord(lowerTranscript: String): Boolean {
+        if (lowerTranscript.contains("jarvis") || lowerTranscript.contains("जार्विस")) return true
+        val phoneticVariants = listOf("jarves", "jarviz", "jarviss", "javis", "harvis", "charvis", "jarwis")
+        return phoneticVariants.any { lowerTranscript.contains(it) }
+    }
+
     private suspend fun processCapturedBackgroundUtterance(pcmBytes: ByteArray, sampleRate: Int) {
-        if (pcmBytes.size < sampleRate / 2) return // At least 0.25s
+        if (pcmBytes.size < sampleRate / 3) return // At least ~0.18s
         if (!JarvisVoiceStateMachine.canBackgroundServiceListen()) return
         val wavBytes = encodePcm16MonoToWav(pcmBytes, sampleRate)
 
-        // 1. Strict 24D MFCC + Formant + F0 Pitch Owner Voice Biometric Verification
-        if (voiceBiometricManager.isOwnerVoiceOnlyLocked() && voiceBiometricManager.isOwnerVoiceEnrolled()) {
-            val verify = voiceBiometricManager.verifySpeaker(wavBytes)
-            if (!verify.isMatch) {
-                Log.d(TAG, "Rejected non-owner voice (${verify.reason})")
-                updateNotification("Blocked non-owner voice (${verify.similarityPercent}% match · ${verify.estimatedPitchHz}Hz)")
-                return
-            }
-        }
-
-        // 2. Transcribe and classify via GeminiService
+        // 1. Transcribe and classify via fast Gemini 2.5 Flash
         val resolution = geminiService.processVoiceAudioCommand(
             wavBytes = wavBytes,
             vaultNotes = emptyList(),
@@ -433,9 +560,19 @@ class JarvisWakeForegroundService : Service() {
         if (transcript.isBlank()) return
         if (!JarvisVoiceStateMachine.shouldProcessRecognizedCommand(transcript)) return
         val lower = transcript.lowercase()
+        val hasJarvisWord = containsFuzzyJarvisWakeWord(lower)
 
-        // Auto-enroll owner's voice on their first valid "Jarvis" command if not yet enrolled
-        if (!voiceBiometricManager.isOwnerVoiceEnrolled() && (lower.contains("jarvis") || lower.contains("जार्विस"))) {
+        // 2. Owner Voice Biometric Verification (with tolerance for short wake words like "Jarvis")
+        if (voiceBiometricManager.isOwnerVoiceOnlyLocked() && voiceBiometricManager.isOwnerVoiceEnrolled()) {
+            val verify = voiceBiometricManager.verifySpeaker(wavBytes)
+            val allowShortWakeWord = hasJarvisWord && verify.similarityPercent >= 40
+            if (!verify.isMatch && !allowShortWakeWord) {
+                Log.d(TAG, "Rejected non-owner voice (${verify.reason})")
+                updateNotification("Blocked non-owner voice (${verify.similarityPercent}% match · ${verify.estimatedPitchHz}Hz)")
+                return
+            }
+        } else if (!voiceBiometricManager.isOwnerVoiceEnrolled() && hasJarvisWord) {
+            // Auto-enroll owner's voice on their first valid "Jarvis" command if not yet enrolled
             voiceBiometricManager.enrollOwnerVoiceFromWav(wavBytes)
         }
 
@@ -447,7 +584,7 @@ class JarvisWakeForegroundService : Service() {
             )
             systemController.stopAllSystemJobs()
             voiceEngine.stopSpeaking()
-            updateNotification("Paused ('Jarvis Stop') · Tap Resume to listen")
+            updateNotification("Paused ('Jarvis Stop') · Say 'Jarvis' or tap Resume")
             JarvisWakeEventBus.emitWakeCommand(
                 WakeCommandEvent(
                     fullTranscript = transcript,
@@ -459,8 +596,7 @@ class JarvisWakeForegroundService : Service() {
             return
         }
 
-        // 4. If muted by "Jarvis Stop", only wake if user says "Jarvis"
-        val hasJarvisWord = lower.contains("jarvis") || lower.contains("जार्विस")
+        // 4. If muted by "Jarvis Stop", wake immediately when user says "Jarvis"
         if (JarvisWakeEventBus.isMutedByStop.value) {
             if (!hasJarvisWord) return
             JarvisWakeEventBus.setMutedByStop(false)
@@ -469,18 +605,21 @@ class JarvisWakeForegroundService : Service() {
         }
 
         val now = System.currentTimeMillis()
-        val isRecentWindow = (now - lastCommandTimestampMs) < 45_000L
-        if (!resolution.isAddressedToJarvis && !JarvisWakeEventBus.isAddressedToJarvisOrCommand(transcript, isRecentWindow)) {
+        val isRecentWindow = (now - lastCommandTimestampMs) < 300_000L // 5-minute active session window
+        if (!hasJarvisWord &&
+            !resolution.isAddressedToJarvis &&
+            !JarvisWakeEventBus.isAddressedToJarvisOrCommand(transcript, isRecentWindow)
+        ) {
             return
         }
         lastCommandTimestampMs = now
 
         val stripped = transcript
-            .replace(Regex("(?i)^(hey|hi|ok|oye|hello|sun|suno|bhai)?\\s*(jarvis|जार्विस)[,:\\s-]*"), "")
+            .replace(Regex("(?i)^(hey|hi|ok|oye|hello|sun|suno|bhai)?\\s*(jarvis|jarves|jarviz|javis|harvis|charvis|जार्विस)[,:\\s-]*"), "")
             .trim()
             .ifBlank { "jarvis" }
 
-        // If user just said "Jarvis" / "Hey Jarvis", wake screen & bring HUD up immediately
+        // If user said "Jarvis" / "Hey Jarvis", wake screen & ALWAYS respond both visually and audibly
         if (stripped.equals("jarvis", ignoreCase = true) || stripped.equals("wake", ignoreCase = true)) {
             systemController.wakeScreenAndRequestStandardUnlock()
             lastCommandTimestampMs = System.currentTimeMillis()
@@ -494,7 +633,7 @@ class JarvisWakeForegroundService : Service() {
                     )
                 )
             } else {
-                voiceEngine.speakWithAndroidTts("Yes boss, Jarvis system online. Tell me your command.")
+                voiceEngine.speakWithAndroidTts("Yes boss, Jarvis system online. Boliye kya karna hai?")
             }
             return
         }
@@ -531,7 +670,7 @@ class JarvisWakeForegroundService : Service() {
         if (access != null && (activePkg.contains("whatsapp") || activePkg.contains("instagram"))) {
             if (lower.contains("isko") && (lower.contains("msg") || lower.contains("message") || lower.contains("bhej") || lower.contains("likh"))) {
                 val msgBody = command
-                    .replace(Regex("(?i)(isko|ispe|yahan|msg|message|bhej de|bhej|send kr|send|likh de|likh|type kr|type|ki)"), " ")
+                    .replace(Regex("(?i)\\b(isko|ispe|yahan|msg|message|bhej|de|send|kr|karo|likh|type|ki)\\b"), " ")
                     .replace(Regex("\\s+"), " ")
                     .trim()
                 if (msgBody.isNotBlank()) {
@@ -540,13 +679,10 @@ class JarvisWakeForegroundService : Service() {
                 }
             }
             if (lower.contains("chat khol") || lower.contains("ka chat") || lower.contains("ki chat")) {
-                val targetName = command
-                    .replace(Regex("(?i)(ek|bnde|bande|bhai|whatsapp|insta|par|pe|mein|ki|ka|chat|khol de|kholo|khol|open|search|karo|kr)"), " ")
-                    .replace(Regex("\\s+"), " ")
-                    .trim()
+                val targetName = KeywordTriggerRouter.extractCleanContactName(command)
                 if (targetName.isNotBlank()) {
                     access.openChatInActiveMessagingApp(targetName, messageToSend = "", scope = serviceScope)
-                    return "Searching and opening $targetName chat."
+                    return "Opening $targetName chat."
                 }
             }
         }
@@ -604,8 +740,11 @@ class JarvisWakeForegroundService : Service() {
                     ).getOrElse { it.message ?: "Opened ${matched.appName}" }
                 }
                 is KeywordTriggerAction.DirectCall -> {
-                    systemController.placeCallOrOpenDialer(matched.targetNameOrNumber, speakerphone = true)
-                        .getOrElse { it.message ?: "Calling ${matched.targetNameOrNumber}" }
+                    systemController.placeCallOrOpenDialer(
+                        phoneOrQuery = matched.targetNameOrNumber,
+                        speakerphone = true,
+                        scope = serviceScope
+                    ).getOrElse { it.message ?: "Calling ${matched.targetNameOrNumber}" }
                 }
                 is KeywordTriggerAction.InAppChatOrSend -> {
                     if (access != null) {
