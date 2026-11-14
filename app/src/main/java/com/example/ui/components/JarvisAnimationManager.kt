@@ -91,6 +91,12 @@ class JarvisAnimationManager {
     var smoothedWaveAmplitude by mutableFloatStateOf(0.05f)
         private set
 
+    var smoothedTiltPitchDeg by mutableFloatStateOf(0f)
+        private set
+
+    var smoothedTiltRollDeg by mutableFloatStateOf(0f)
+        private set
+
     var smoothedPrimaryColor by mutableStateOf(JarvisCyan)
         private set
 
@@ -314,10 +320,12 @@ class JarvisAnimationManager {
     }
 
     /**
-     * Smoothly interpolates all HUD state parameters (`lerp`) toward the active [JarvisCoreState] profile.
+     * Smoothly interpolates all HUD state parameters (`lerp`) toward the active [JarvisCoreState] profile,
+     * including 3D GPU-accelerated pitch/roll parallax angles.
      */
     fun stepTransition(dtSeconds: Float, liveAudioLevel: Float) {
-        val target = resolveProfileForState(currentState, liveAudioLevel.coerceIn(0f, 1f))
+        val clampedAudio = liveAudioLevel.coerceIn(0f, 1f)
+        val target = resolveProfileForState(currentState, clampedAudio)
         val blend = (dtSeconds * 6.5f).coerceIn(0.05f, 1f)
 
         smoothedAngularVelocity = lerpFloat(smoothedAngularVelocity, target.angularVelocity, blend)
@@ -330,6 +338,13 @@ class JarvisAnimationManager {
 
         if (!isReducedMotionEnabled) {
             phaseRadians = (phaseRadians + smoothedAngularVelocity * dtSeconds) % (2f * PI.toFloat())
+            val targetPitch = sin(phaseRadians * 0.85f) * (if (currentState == JarvisCoreState.LISTENING || currentState == JarvisCoreState.SPEAKING) 9.5f else 5.5f)
+            val targetRoll = cos(phaseRadians * 0.65f) * (if (currentState == JarvisCoreState.THINKING) 11f else 6.0f)
+            smoothedTiltPitchDeg = lerpFloat(smoothedTiltPitchDeg, targetPitch, blend)
+            smoothedTiltRollDeg = lerpFloat(smoothedTiltRollDeg, targetRoll, blend)
+        } else {
+            smoothedTiltPitchDeg = 0f
+            smoothedTiltRollDeg = 0f
         }
     }
 
@@ -367,7 +382,7 @@ class JarvisAnimationManager {
                 baseScale = 1.06f + 0.11f * sin(phaseRadians * 3f),
                 ringSpread = 1.08f,
                 glowAlpha = 0.86f,
-                waveSensitivity = 0.12f,
+                waveSensitivity = 0.13f + 0.05f * absSin(phaseRadians * 4f),
                 primaryColor = JarvisEmerald,
                 secondaryColor = JarvisCyan
             )
@@ -394,7 +409,7 @@ class JarvisAnimationManager {
 
     /**
      * Renders the 3D perspective-projected holographic core, counter-rotating gyroscope rings,
-     * depth-sorted vertices, and audio-reactive waveform onto a Compose [DrawScope].
+     * depth-sorted vertices, and state-reactive Speaking/Listening/Standby harmonic waves onto a Compose [DrawScope].
      */
     fun drawProceduralHud(drawScope: DrawScope) = with(drawScope) {
         val cx = size.width / 2f
@@ -443,6 +458,25 @@ class JarvisAnimationManager {
             }
         }
 
+        // Counter-rotating secondary telemetry ring for 3D depth parallax
+        if (!isLowPowerRender) {
+            rotate(degrees = -degPhase * 0.85f, pivot = Offset(cx, cy)) {
+                val innerBezelDiameter = outerRadius * 1.76f
+                val topLeft = Offset(cx - innerBezelDiameter / 2f, cy - innerBezelDiameter / 2f)
+                for (startAngle in listOf(30f, 150f, 270f)) {
+                    drawArc(
+                        color = smoothedSecondaryColor.copy(alpha = 0.45f),
+                        startAngle = startAngle,
+                        sweepAngle = 42f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = Size(innerBezelDiameter, innerBezelDiameter),
+                        style = Stroke(width = 2.2f, cap = StrokeCap.Round)
+                    )
+                }
+            }
+        }
+
         drawCircle(
             color = smoothedPrimaryColor.copy(alpha = 0.36f),
             radius = outerRadius,
@@ -453,7 +487,7 @@ class JarvisAnimationManager {
             )
         )
 
-        // 3. Radial Audio / Vocal Waveform Spokes
+        // 3. Radial Audio / Vocal Waveform Spokes (Reacts dynamically to Listening & Speaking)
         val spokeCount = when {
             isLowPowerRender -> 10
             visualEffectsMode == VisualEffectsMode.BALANCED -> 18
@@ -464,7 +498,7 @@ class JarvisAnimationManager {
             val harmonic = 0.5f + 0.5f * sin(angle * 3f + phaseRadians * 4f)
             val waveOffset = minDim * smoothedWaveAmplitude * harmonic
             val rInner = outerRadius - waveOffset
-            val rOuter = outerRadius + waveOffset * 0.6f
+            val rOuter = outerRadius + waveOffset * 0.65f
             drawLine(
                 color = if (i % 3 == 0)
                     smoothedSecondaryColor.copy(alpha = 0.82f)
@@ -510,7 +544,7 @@ class JarvisAnimationManager {
             }
         }
 
-        // 5. 3D Polyhedron & Icosahedral Wireframe Core + Glowing Vertex Nodes
+        // 5. 3D Polyhedron & Icosahedral Wireframe Core + Depth-Sorted Glowing Vertex Nodes
         val cosX = cos(phaseRadians * 0.92f)
         val sinX = sin(phaseRadians * 0.92f)
         val cosY = cos(phaseRadians * 1.28f)
@@ -567,6 +601,11 @@ class JarvisAnimationManager {
             radius = coreScale * 0.62f,
             center = Offset(cx, cy)
         )
+    }
+
+    private fun absSin(radians: Float): Float {
+        val v = sin(radians)
+        return if (v < 0f) -v else v
     }
 
     private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float {

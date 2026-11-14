@@ -17,6 +17,9 @@ import android.text.InputType
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val TAG = "JarvisAccessService"
 
@@ -489,27 +492,28 @@ class JarvisAccessibilityService : AccessibilityService() {
      * Refuses to execute on secure windows, password fields, or banking apps.
      */
     fun performScroll(direction: ScrollDirection = ScrollDirection.DOWN): Result<String> {
-        val guardResult = checkPrivacyAndSecurityGuard()
-        val rootNode = guardResult.getOrElse { err ->
-            return Result.failure(err)
+        if (isCurrentWindowSensitive()) {
+            return Result.failure(SecurityException("Blocked for privacy: Banking or password screen is protected."))
         }
 
-        val nodeAction = when (direction) {
-            ScrollDirection.DOWN, ScrollDirection.RIGHT -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-            ScrollDirection.UP, ScrollDirection.LEFT -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        }
-
-        val scrollableTarget = findFirstScrollableNode(rootNode, depth = 0)
-        if (scrollableTarget != null && scrollableTarget.performAction(nodeAction)) {
-            return Result.success("Scrolled ${direction.name.lowercase()} via Accessibility node")
+        val rootNode = rootInActiveWindow
+        if (rootNode != null) {
+            val nodeAction = when (direction) {
+                ScrollDirection.DOWN, ScrollDirection.RIGHT -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                ScrollDirection.UP, ScrollDirection.LEFT -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            }
+            val scrollableTarget = findFirstScrollableNode(rootNode, depth = 0)
+            if (scrollableTarget != null && scrollableTarget.performAction(nodeAction)) {
+                return Result.success("Scrolled ${direction.name.lowercase()}")
+            }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val metrics = resources.displayMetrics
             val cx = metrics.widthPixels * 0.5f
             val cy = metrics.heightPixels * 0.5f
-            val deltaY = metrics.heightPixels * 0.28f
-            val deltaX = metrics.widthPixels * 0.28f
+            val deltaY = metrics.heightPixels * 0.30f
+            val deltaX = metrics.widthPixels * 0.30f
 
             val path = Path().apply {
                 when (direction) {
@@ -536,7 +540,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             val dispatched = dispatchGesture(gesture, null, null)
             if (dispatched) {
-                return Result.success("Scrolled ${direction.name.lowercase()} via safe gesture")
+                return Result.success("Scrolled ${direction.name.lowercase()}")
             }
         }
 
@@ -547,8 +551,8 @@ class JarvisAccessibilityService : AccessibilityService() {
      * Performs the global Back navigation action after verifying the privacy & security guard.
      */
     fun goBack(): Result<String> {
-        checkPrivacyAndSecurityGuard().getOrElse { err ->
-            return Result.failure(err)
+        if (isCurrentWindowSensitive()) {
+            return Result.failure(SecurityException("Blocked for privacy on banking/password screen"))
         }
         val ok = performGlobalAction(GLOBAL_ACTION_BACK)
         return if (ok) {
@@ -562,8 +566,8 @@ class JarvisAccessibilityService : AccessibilityService() {
      * Performs the global Home navigation action after verifying the privacy & security guard.
      */
     fun goHome(): Result<String> {
-        checkPrivacyAndSecurityGuard().getOrElse { err ->
-            return Result.failure(err)
+        if (isCurrentWindowSensitive()) {
+            return Result.failure(SecurityException("Blocked for privacy on banking/password screen"))
         }
         val ok = performGlobalAction(GLOBAL_ACTION_HOME)
         return if (ok) {
@@ -669,6 +673,133 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
 
         return Result.failure(IllegalStateException("Target UI element '$queryOrButtonText' not found on current screen"))
+    }
+
+    /**
+     * Types [messageText] into the active WhatsApp/Instagram/SMS chat input field and automatically
+     * clicks the Send button if [autoSend] is true.
+     * Supports commands like "isko msg bhej ki main 5 min mein aa raha hu" while inside a chat.
+     */
+    fun typeAndSendInCurrentChat(messageText: String, autoSend: Boolean = true): Result<String> {
+        val rootNode = checkPrivacyAndSecurityGuard().getOrElse { err ->
+            return Result.failure(err)
+        }
+        val cleanText = messageText.trim()
+        if (cleanText.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Message text is empty"))
+        }
+
+        // Prefer WhatsApp/Instagram composer EditText IDs first, then fall back to any editable field
+        val composerNode = findNodeByTextOrDescription(
+            rootNode,
+            listOf("com.whatsapp:id/entry", "row_thread_composer_edittext", "compose_message_text"),
+            depth = 0
+        )?.takeIf { it.isEditable && !it.isPassword }
+            ?: findFirstEditableNonSensitiveNode(rootNode, depth = 0)
+            ?: return Result.failure(IllegalStateException("No chat message input box found on current screen"))
+
+        composerNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        composerNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, cleanText)
+        }
+        val typed = composerNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (!typed) {
+            return Result.failure(IllegalStateException("Could not enter text into chat box"))
+        }
+
+        if (autoSend) {
+            mainHandler.postDelayed({
+                runCatching { clickSendButtonInActiveApp() }
+            }, 350L)
+            return Result.success("Sent message: \"$cleanText\"")
+        }
+        return Result.success("Typed message: \"$cleanText\"")
+    }
+
+    /**
+     * Searches for [contactName] inside the currently open messaging app (WhatsApp, Instagram, Telegram),
+     * clicks the matching contact row to open their chat, and optionally types & sends [messageToSend].
+     */
+    fun openChatInActiveMessagingApp(
+        contactName: String,
+        messageToSend: String = "",
+        scope: CoroutineScope
+    ) {
+        val cleanName = contactName.trim()
+        if (cleanName.isEmpty()) return
+
+        scope.launch {
+            if (isCurrentWindowSensitive()) return@launch
+
+            // Step 1: Tap the Search icon or search bar in WhatsApp / Instagram
+            val root1 = rootInActiveWindow
+            if (root1 != null) {
+                val searchBtn = findNodeByTextOrDescription(
+                    root1,
+                    listOf("com.whatsapp:id/menuitem_search", "search", "search_bar", "row_search_edit_text"),
+                    depth = 0
+                )
+                if (searchBtn != null) {
+                    clickNodeOrParent(searchBtn)
+                }
+            }
+
+            delay(650L)
+
+            // Step 2: Type contactName into the focused search EditText
+            val root2 = rootInActiveWindow
+            if (root2 != null && !isCurrentWindowSensitive()) {
+                val searchEdit = findFirstEditableNonSensitiveNode(root2, depth = 0)
+                if (searchEdit != null) {
+                    searchEdit.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    val args = Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, cleanName)
+                    }
+                    searchEdit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                }
+            }
+
+            delay(950L)
+
+            // Step 3: Find the first non-editable result item matching contactName and click it
+            val root3 = rootInActiveWindow
+            if (root3 != null && !isCurrentWindowSensitive()) {
+                val resultNode = findContactResultNode(root3, cleanName.lowercase(), depth = 0)
+                if (resultNode != null) {
+                    clickNodeOrParent(resultNode)
+                }
+            }
+
+            // Step 4: If messageToSend is provided, wait for chat to open and type + click Send
+            if (messageToSend.isNotBlank()) {
+                delay(900L)
+                typeAndSendInCurrentChat(messageToSend, autoSend = true)
+            }
+        }
+    }
+
+    private fun findContactResultNode(
+        node: AccessibilityNodeInfo?,
+        targetNameLower: String,
+        depth: Int
+    ): AccessibilityNodeInfo? {
+        if (node == null || depth > 14) return null
+        if (!node.isEditable) {
+            val text = node.text?.toString()?.lowercase().orEmpty()
+            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            if ((text.contains(targetNameLower) || desc.contains(targetNameLower)) &&
+                !viewId.contains("search_src_text")
+            ) {
+                return node
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val found = findContactResultNode(node.getChild(i), targetNameLower, depth + 1)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun clickNodeOrParent(node: AccessibilityNodeInfo?): Boolean {

@@ -61,9 +61,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.voice.JarvisVoiceStateMachine
 import com.example.ui.components.BatteryMonitor
 import com.example.ui.components.Jarvis3DFuturisticLogo
 import com.example.ui.components.JarvisAnimationManager
+import com.example.ui.components.JarvisCoreState
 import com.example.ui.theme.JarvisAmber
 import com.example.ui.theme.JarvisCyan
 import com.example.ui.theme.JarvisEmerald
@@ -82,6 +85,7 @@ fun LiveVoiceScreen(
     val context = LocalContext.current
     val hostView = LocalView.current
     val animationManager = remember { JarvisAnimationManager() }
+    val voiceSessionSnapshot by JarvisVoiceStateMachine.snapshot.collectAsStateWithLifecycle()
     var liveInput by remember { mutableStateOf("") }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -91,12 +95,20 @@ fun LiveVoiceScreen(
         onConnectLive(isGranted)
     }
 
+    val activeLiveCoreState = when {
+        uiState.hardwareTelemetry.isSirenActive -> JarvisCoreState.OFFLINE_OR_ERROR
+        uiState.isSpeakingTts -> JarvisCoreState.SPEAKING
+        uiState.isLiveConnecting -> JarvisCoreState.THINKING
+        uiState.isLiveConnected -> JarvisCoreState.LISTENING
+        else -> JarvisCoreState.STANDBY
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp)
     ) {
-        // Arc-Reactor 3D Holographic HUD Card
+        // 3D Procedural Holographic HUD Card
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -118,26 +130,41 @@ fun LiveVoiceScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "LIVE VOICE HUD",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "LIVE VOICE HUD",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = JarvisCyan.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, JarvisCyan.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = voiceSessionSnapshot.state.badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = JarvisCyan,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     BatteryMonitor(compact = true)
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 Box(contentAlignment = Alignment.Center) {
-                    ArcReactorHudCanvas(
-                        isConnected = uiState.isLiveConnected,
-                        isConnecting = uiState.isLiveConnecting,
-                        isSpeaking = uiState.isSpeakingTts,
-                        isAlert = uiState.hardwareTelemetry.isSirenActive,
-                        modifier = Modifier.size(152.dp)
+                    Jarvis3DFuturisticLogo(
+                        modifier = Modifier.size(148.dp),
+                        coreState = activeLiveCoreState,
+                        audioLevel = if (uiState.isLiveConnected || uiState.isSpeakingTts) 0.48f else 0.12f
                     )
-                    Jarvis3DFuturisticLogo(modifier = Modifier.size(96.dp))
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -147,6 +174,11 @@ fun LiveVoiceScreen(
                     style = MaterialTheme.typography.titleMedium,
                     color = if (uiState.isLiveConnected) JarvisEmerald else MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = voiceSessionSnapshot.state.description,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))

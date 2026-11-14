@@ -177,7 +177,14 @@ fun JarvisAuthenticatedShell(
     userEmail: String,
     userAuthManager: UserAuthManager
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val permissionsManager = remember(context) { com.example.data.system.JarvisPermissionsManager(context) }
+    var permissionsState by remember { mutableStateOf(permissionsManager.inspectPermissionsState()) }
+    var showPermissionsDialog by rememberSaveable {
+        mutableStateOf(permissionsManager.shouldShowFirstLaunchOnboarding())
+    }
 
     val viewModel: JarvisViewModel = viewModel(
         key = currentUserId,
@@ -186,10 +193,8 @@ fun JarvisAuthenticatedShell(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
                 JarvisViewModel(
-                    repository = JarvisVaultRepository(db),
+                    repository = JarvisVaultRepository(app),
                     aiService = JarvisAiService(app),
                     currentUserId = currentUserId,
                     systemController = JarvisSystemController(app),
@@ -199,6 +204,63 @@ fun JarvisAuthenticatedShell(
             }
         }
     )
+
+    // Refresh permissions state whenever user returns from Android Settings (Accessibility / Overlay / Notification Access)
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                permissionsState = permissionsManager.inspectPermissionsState()
+                viewModel.refreshHardwareTelemetry()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Unified runtime permission launcher (Microphone, Direct Call, Contacts, Camera, Scoped Storage/Notifications)
+    val startupPermissionsLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        permissionsManager.markFirstLaunchOnboardingCompleted()
+        permissionsState = permissionsManager.inspectPermissionsState()
+        viewModel.refreshHardwareTelemetry()
+    }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val missing = permissionsManager.getMissingRuntimePermissions()
+        if (missing.isNotEmpty()) {
+            startupPermissionsLauncher.launch(missing)
+        }
+    }
+
+    if (showPermissionsDialog) {
+        com.example.ui.components.JarvisPermissionsInstructionDialog(
+            permissionsState = permissionsState,
+            onGrantRuntimePermissions = {
+                val missing = permissionsManager.getMissingRuntimePermissions()
+                if (missing.isNotEmpty()) {
+                    startupPermissionsLauncher.launch(missing)
+                } else {
+                    permissionsManager.openAppDetailsSettings()
+                }
+            },
+            onOpenAccessibilitySettings = {
+                permissionsManager.openAccessibilitySettings()
+            },
+            onOpenOverlaySettings = {
+                permissionsManager.openOverlaySettings()
+            },
+            onOpenNotificationSettings = {
+                permissionsManager.openNotificationListenerSettings()
+            },
+            onDismiss = {
+                permissionsManager.markFirstLaunchOnboardingCompleted()
+                showPermissionsDialog = false
+            }
+        )
+    }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val vaultState by viewModel.vaultNotesState.collectAsStateWithLifecycle()
@@ -221,6 +283,39 @@ fun JarvisAuthenticatedShell(
             confirmation = pendingConfirmation,
             onConfirm = { target, payload -> viewModel.confirmPendingAction(target, payload) },
             onCancel = { viewModel.cancelPendingAction() }
+        )
+    }
+
+    // 30-Second Voice Calibration & Android BiometricPrompt Verification Utility Dialog
+    if (uiState.showVoiceCalibrationDialog) {
+        com.example.ui.components.VoiceCalibrationDialog(
+            isCalibrating30Sec = uiState.isCalibrating30SecVoice,
+            calibrationElapsedSeconds = uiState.calibrationElapsedSeconds,
+            calibrationRemainingSeconds = uiState.calibrationRemainingSeconds,
+            liveAudioLevel = uiState.recordingAudioLevel,
+            isBiometricIdentityVerified = uiState.biometricSecurityState.isIdentityVerifiedSession,
+            biometricStatusMessage = uiState.biometricSecurityState.lastAuthStatusMessage,
+            calibrationSummary = uiState.calibrationSummary,
+            onAuthenticateBiometric = {
+                viewModel.authenticateWithBiometricPrompt(context)
+            },
+            onStart30SecCalibration = {
+                val missing = permissionsManager.getMissingRuntimePermissions()
+                if (missing.contains(android.Manifest.permission.RECORD_AUDIO)) {
+                    startupPermissionsLauncher.launch(arrayOf(android.Manifest.permission.RECORD_AUDIO))
+                } else {
+                    viewModel.startThirtySecondVoiceCalibration()
+                }
+            },
+            onFinishAndSaveCalibration = {
+                viewModel.finishAndSaveThirtySecondVoiceCalibration()
+            },
+            onCancelCalibration = {
+                viewModel.cancelThirtySecondVoiceCalibration()
+            },
+            onDismiss = {
+                viewModel.closeVoiceCalibrationUtility()
+            }
         )
     }
 
@@ -457,51 +552,96 @@ fun JarvisAuthenticatedShell(
                                 )
                             },
                             onOpenLiveVoiceTab = { selectedTabIndex = JarvisTab.VOICE.ordinal },
+                            onStartLiveVoiceSession = {
+                                selectedTabIndex = JarvisTab.VOICE.ordinal
+                                viewModel.connectLiveSession(startAudioMic = true)
+                            },
                             onSelectVisualEffectsMode = viewModel::setVisualEffectsMode,
                             onToggleAlwaysOnWake = viewModel::toggleAlwaysOnWakeService,
                             onEnrollOwnerVoice = viewModel::startOwnerVoiceEnrollment,
-                            onToggleOwnerVoiceLock = viewModel::toggleOwnerVoiceLock
+                            onToggleOwnerVoiceLock = viewModel::toggleOwnerVoiceLock,
+                            onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+                            onToggleFloatingOverlay = viewModel::toggleFloatingOverlayHud,
+                            onToggleSentryMode = viewModel::toggleSentryMode,
+                            onTriggerBeacon = viewModel::triggerWhereAreYouBeacon,
+                            onOpenPermissionsGuide = {
+                                permissionsState = permissionsManager.inspectPermissionsState()
+                                showPermissionsDialog = true
+                            },
+                            onCycleVoiceStrictness = viewModel::cycleVoiceStrictness,
+                            onRunSystemDiagnosticReport = viewModel::runSystemDiagnosticReport,
+                            onStartQuickTimer = { secs -> viewModel.startQuickTimer(secs) },
+                            onStartFocusPomodoro = { viewModel.startFocusPomodoro(25) },
+                            onProcessClipboardWithAi = viewModel::processClipboardWithAi,
+                            onOpenDirectWhatsAppNumber = viewModel::openDirectWhatsAppNumber,
+                            onAdjustBrightness = viewModel::adjustScreenBrightness,
+                            onTriggerSosEmergency = viewModel::triggerSosEmergencyProtocol,
+                            onAuthenticateBiometric = {
+                                viewModel.authenticateWithBiometricPrompt(context)
+                            },
+                            onToggleVaultBiometricGate = {
+                                viewModel.toggleVaultBiometricGate(context)
+                            }
                         )
                     }
                     JarvisTab.VAULT -> {
-                        VaultScreen(
-                            uiState = uiState,
-                            vaultState = vaultState,
-                            skillsState = skillsState,
-                            interviewQuestions = viewModel.interviewQuestions,
-                            onSaveNote = viewModel::saveVaultNote,
-                            onDeleteNote = viewModel::deleteVaultNote,
-                            onDeleteSkill = viewModel::deleteSkill,
-                            onCompileInterview = viewModel::compileBusinessInterview,
-                            onRunSkillFromVault = { skill ->
-                                selectedTabIndex = JarvisTab.ENGINE.ordinal
-                                viewModel.sendPromptOrSkill(skill.command)
-                            },
-                            onTeachSkillWithAi = viewModel::teachSkillFromNaturalLanguage,
-                            onGenerateVaultBrief = viewModel::generateVaultBrief,
-                            onEnhanceNoteWithAi = viewModel::enhanceVaultNoteWithAi,
-                            onRunBusinessTask = viewModel::generateVaultBusinessTask,
-                            onClearBusinessTaskResult = viewModel::clearVaultTaskResult,
-                            onSearchQueryChange = viewModel::setVaultSearchQuery,
-                            onSortOrderChange = viewModel::setVaultSortOrder,
-                            onToggleAudioRecordVoice = {
-                                viewModel.toggleAudioRecordVoiceCapture(
-                                    onNavigateToVault = { selectedTabIndex = JarvisTab.VAULT.ordinal },
-                                    onSkillTriggered = { selectedTabIndex = JarvisTab.ENGINE.ordinal }
-                                )
-                            },
-                            onReadNoteSummaryAloud = viewModel::readNoteSummaryAloud,
-                            onSpeakText = viewModel::speakMessageWithTts,
-                            onStopTts = viewModel::stopTts,
-                            onExecuteKeywordPhrase = { phrase ->
-                                viewModel.executeKeywordTrigger(
-                                    rawPhrase = phrase,
-                                    onNavigateToVault = { selectedTabIndex = JarvisTab.VAULT.ordinal },
-                                    onNavigateToEngine = { selectedTabIndex = JarvisTab.ENGINE.ordinal }
-                                )
-                            },
-                            onConsumeOpenNewNoteDialog = viewModel::consumeOpenNewNoteDialogRequest
-                        )
+                        val isVaultLocked = uiState.biometricSecurityState.isVaultBiometricGateEnabled &&
+                            !uiState.biometricSecurityState.isIdentityVerifiedSession
+                        if (isVaultLocked) {
+                            androidx.compose.runtime.LaunchedEffect(Unit) {
+                                viewModel.authenticateWithBiometricPrompt(context)
+                            }
+                            com.example.ui.components.VaultBiometricLockGateCard(
+                                statusMessage = uiState.biometricSecurityState.lastAuthStatusMessage,
+                                isThirtySecondVoiceCalibrated = uiState.calibrationSummary.isThirtySecondCalibrated,
+                                enrolledPitchHz = uiState.enrolledPitchHz,
+                                onAuthenticateWithBiometricPrompt = {
+                                    viewModel.authenticateWithBiometricPrompt(context)
+                                },
+                                onOpenVoiceCalibration = {
+                                    viewModel.openVoiceCalibrationUtility()
+                                }
+                            )
+                        } else {
+                            VaultScreen(
+                                uiState = uiState,
+                                vaultState = vaultState,
+                                skillsState = skillsState,
+                                interviewQuestions = viewModel.interviewQuestions,
+                                onSaveNote = viewModel::saveVaultNote,
+                                onDeleteNote = viewModel::deleteVaultNote,
+                                onDeleteSkill = viewModel::deleteSkill,
+                                onCompileInterview = viewModel::compileBusinessInterview,
+                                onRunSkillFromVault = { skill ->
+                                    selectedTabIndex = JarvisTab.ENGINE.ordinal
+                                    viewModel.sendPromptOrSkill(skill.command)
+                                },
+                                onTeachSkillWithAi = viewModel::teachSkillFromNaturalLanguage,
+                                onGenerateVaultBrief = viewModel::generateVaultBrief,
+                                onEnhanceNoteWithAi = viewModel::enhanceVaultNoteWithAi,
+                                onRunBusinessTask = viewModel::generateVaultBusinessTask,
+                                onClearBusinessTaskResult = viewModel::clearVaultTaskResult,
+                                onSearchQueryChange = viewModel::setVaultSearchQuery,
+                                onSortOrderChange = viewModel::setVaultSortOrder,
+                                onToggleAudioRecordVoice = {
+                                    viewModel.toggleAudioRecordVoiceCapture(
+                                        onNavigateToVault = { selectedTabIndex = JarvisTab.VAULT.ordinal },
+                                        onSkillTriggered = { selectedTabIndex = JarvisTab.ENGINE.ordinal }
+                                    )
+                                },
+                                onReadNoteSummaryAloud = viewModel::readNoteSummaryAloud,
+                                onSpeakText = viewModel::speakMessageWithTts,
+                                onStopTts = viewModel::stopTts,
+                                onExecuteKeywordPhrase = { phrase ->
+                                    viewModel.executeKeywordTrigger(
+                                        rawPhrase = phrase,
+                                        onNavigateToVault = { selectedTabIndex = JarvisTab.VAULT.ordinal },
+                                        onNavigateToEngine = { selectedTabIndex = JarvisTab.ENGINE.ordinal }
+                                    )
+                                },
+                                onConsumeOpenNewNoteDialog = viewModel::consumeOpenNewNoteDialogRequest
+                            )
+                        }
                     }
                     JarvisTab.SKILLS -> {
                         SkillsScreen(

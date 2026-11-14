@@ -185,26 +185,34 @@ class JarvisSystemController(
     }
 
     /**
-     * S13: Set Ringer Mode (NORMAL, VIBRATE, SILENT)
+     * S13: Set Ringer Mode (NORMAL, VIBRATE, SILENT) — silences Ring, Notification, System & Media streams
+     * immediately even if DND policy permission has not been granted yet.
      */
     fun setRingerModeByVoice(modeName: String): Result<String> = runCatching {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val lower = modeName.lowercase()
         when {
             lower.contains("vibrate") -> {
-                audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                runCatching { audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE }
+                runCatching { audioManager.setStreamVolume(AudioManager.STREAM_RING, 0, 0) }
+                runCatching { audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0) }
                 "Phone set to Vibrate mode"
             }
-            lower.contains("silent") || lower.contains("mute") || lower.contains("dnd") -> {
-                runCatching {
-                    audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
-                }.onFailure {
-                    audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE
-                }
-                "Phone set to Silent/Vibrate mode"
+            lower.contains("silent") || lower.contains("mute") || lower.contains("dnd") || lower.contains("chup") || lower.contains("band") -> {
+                // First set vibrate + zero all streams (works 100% without special DND access)
+                runCatching { audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE }
+                runCatching { audioManager.setStreamVolume(AudioManager.STREAM_RING, 0, 0) }
+                runCatching { audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0) }
+                runCatching { audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0) }
+                runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0) }
+                // Also try full RINGER_MODE_SILENT if Notification Policy access is granted
+                runCatching { audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT }
+                "Phone silenced (Ring, Notification & Media muted)"
             }
             else -> {
-                audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL
+                runCatching { audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL }
+                val maxRing = audioManager.getStreamMaxVolume(AudioManager.STREAM_RING).coerceAtLeast(1)
+                runCatching { audioManager.setStreamVolume(AudioManager.STREAM_RING, (maxRing * 0.8f).toInt(), 0) }
                 "Phone set to Normal Ring mode"
             }
         }
@@ -245,13 +253,28 @@ class JarvisSystemController(
 
     /**
      * S09: System Screenshot via [JarvisAccessibilityService.takeScreenshot].
+     * Automatically opens Accessibility Settings if Jarvis Accessibility Service is not yet enabled.
      */
     fun takeSystemScreenshot(): Result<String> {
         val service = JarvisAccessibilityService.activeInstance
-            ?: return Result.failure(
-                IllegalStateException("Enable Jarvis OS in Android Accessibility Settings to capture screenshots by voice.")
+        if (service == null) {
+            openAccessibilitySettings()
+            return Result.failure(
+                IllegalStateException("Opening Accessibility Settings — turn ON 'Jarvis OS' once to enable voice Screenshots.")
             )
+        }
         return service.takeScreenshot()
+    }
+
+    fun lockPhoneScreen(): Result<String> {
+        val service = JarvisAccessibilityService.activeInstance
+        if (service == null) {
+            openAccessibilitySettings()
+            return Result.failure(
+                IllegalStateException("Opening Accessibility Settings — turn ON 'Jarvis OS' once to lock screen by voice.")
+            )
+        }
+        return service.lockDeviceScreen()
     }
 
     /**
@@ -395,10 +418,26 @@ class JarvisSystemController(
                             }
                             context.startActivity(browserWa)
                         }
-                        if (cleanMsg.isNotBlank()) {
-                            scheduleAccessibilityInAppAssist(scope, "Send", isSearch = false)
+                        // Automatically click the WhatsApp Send button once the chat opens
+                        if (cleanMsg.isNotBlank() && scope != null) {
+                            scope.launch {
+                                delay(1400L)
+                                JarvisAccessibilityService.activeInstance?.clickSendButtonInActiveApp()
+                            }
                         }
-                        return@runCatching "Opened WhatsApp chat for $contactLabel ($digits)"
+                        return@runCatching "Opened WhatsApp chat for $contactLabel and sending message"
+                    } else if (cleanQuery.isNotBlank() && JarvisAccessibilityService.activeInstance != null && scope != null) {
+                        // Contact name not in phonebook or no READ_CONTACTS permission -> open WhatsApp & search contact in-app + send!
+                        launchPackageOrFallbackUrl(waPkg, "https://wa.me/")
+                        scope.launch {
+                            delay(1100L)
+                            JarvisAccessibilityService.activeInstance?.openChatInActiveMessagingApp(
+                                contactName = cleanQuery,
+                                messageToSend = if (cleanMsg != cleanQuery) cleanMsg else "",
+                                scope = scope
+                            )
+                        }
+                        return@runCatching "Opened WhatsApp · Searching chat '$cleanQuery'${if (cleanMsg.isNotBlank() && cleanMsg != cleanQuery) " and sending '$cleanMsg'" else ""}"
                     } else if (textToUse.isNotBlank()) {
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -417,21 +456,42 @@ class JarvisSystemController(
                                 launchPackageOrFallbackUrl(waPkg, "https://wa.me/?text=${Uri.encode(textToUse)}")
                             }
                         }
-                        if (cleanQuery.isNotBlank() && cleanMsg.isNotBlank()) {
-                            scheduleAccessibilityInAppAssist(scope, cleanQuery, isSearch = true)
-                        }
-                        return@runCatching "Opened WhatsApp message composer${if (cleanQuery.isNotBlank()) " for $cleanQuery" else ""}"
+                        return@runCatching "Opened WhatsApp message composer for '$textToUse'"
                     } else {
                         launchPackageOrFallbackUrl(waPkg, "https://wa.me/")
                         return@runCatching "Opened WhatsApp"
                     }
                 }
-                "SEARCH" -> {
-                    launchPackageOrFallbackUrl(waPkg, "https://wa.me/")
-                    if (cleanQuery.isNotBlank()) {
-                        scheduleAccessibilityInAppAssist(scope, cleanQuery, isSearch = true)
+                "SEARCH", "OPEN_CHAT" -> {
+                    val resolvedContact = if (cleanQuery.any { it.isLetter() }) {
+                        contactResolver.resolveContact(cleanQuery)
+                    } else {
+                        null
                     }
-                    return@runCatching "Opened WhatsApp${if (cleanQuery.isNotBlank()) " and searching '$cleanQuery'" else ""}"
+                    val digits = (resolvedContact?.normalizedDigits ?: "").filter { it.isDigit() }
+                    if (digits.length >= 7) {
+                        val waUri = Uri.parse("https://wa.me/$digits")
+                        val waIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
+                            setPackage(waPkg)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (!tryStartIntent(waIntent)) {
+                            launchPackageOrFallbackUrl(waPkg, "https://wa.me/$digits")
+                        }
+                        return@runCatching "Opened ${resolvedContact?.displayName ?: cleanQuery}'s WhatsApp chat"
+                    }
+                    launchPackageOrFallbackUrl(waPkg, "https://wa.me/")
+                    if (cleanQuery.isNotBlank() && scope != null) {
+                        scope.launch {
+                            delay(1100L)
+                            JarvisAccessibilityService.activeInstance?.openChatInActiveMessagingApp(
+                                contactName = cleanQuery,
+                                messageToSend = cleanMsg,
+                                scope = scope
+                            )
+                        }
+                    }
+                    return@runCatching "Opened WhatsApp${if (cleanQuery.isNotBlank()) " · Opening '$cleanQuery' chat" else ""}"
                 }
                 else -> {
                     launchPackageOrFallbackUrl(waPkg, "https://wa.me/")
@@ -736,9 +796,12 @@ class JarvisSystemController(
      */
     fun performAccessibilityScroll(direction: ScrollDirection = ScrollDirection.DOWN): Result<String> {
         val service = JarvisAccessibilityService.activeInstance
-            ?: return Result.failure(
-                IllegalStateException("[NEEDS_USER] Enable Jarvis OS in Android Accessibility Settings to scroll.")
+        if (service == null) {
+            openAccessibilitySettings()
+            return Result.failure(
+                IllegalStateException("Opening Accessibility Settings — turn ON 'Jarvis OS' once to scroll by voice.")
             )
+        }
         return service.performScroll(direction)
     }
 
@@ -747,9 +810,12 @@ class JarvisSystemController(
      */
     fun performAccessibilityBack(): Result<String> {
         val service = JarvisAccessibilityService.activeInstance
-            ?: return Result.failure(
-                IllegalStateException("[NEEDS_USER] Enable Jarvis OS in Android Accessibility Settings for Back navigation.")
+        if (service == null) {
+            openAccessibilitySettings()
+            return Result.failure(
+                IllegalStateException("Opening Accessibility Settings — turn ON 'Jarvis OS' once for Back navigation.")
             )
+        }
         return service.goBack()
     }
 
@@ -758,9 +824,12 @@ class JarvisSystemController(
      */
     fun performAccessibilityHome(): Result<String> {
         val service = JarvisAccessibilityService.activeInstance
-            ?: return Result.failure(
-                IllegalStateException("[NEEDS_USER] Enable Jarvis OS in Android Accessibility Settings for Home navigation.")
+        if (service == null) {
+            openAccessibilitySettings()
+            return Result.failure(
+                IllegalStateException("Opening Accessibility Settings — turn ON 'Jarvis OS' once for Home navigation.")
             )
+        }
         return service.goHome()
     }
 
@@ -776,7 +845,8 @@ class JarvisSystemController(
     }
 
     /**
-     * S06: Telecom Call Dialer + Speakerphone routing + Spoken Contact Name Resolution
+     * S06: Direct Telecom Call Executor + Speakerphone routing + Spoken Contact Name Resolution.
+     * Places the phone call directly via `Intent.ACTION_CALL` when `CALL_PHONE` permission is granted!
      */
     fun placeCallOrOpenDialer(phoneOrQuery: String, speakerphone: Boolean = true): Result<String> = runCatching {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -790,6 +860,24 @@ class JarvisSystemController(
         }
         val dialString = resolvedContact?.phoneNumber ?: phoneOrQuery
         val sanitized = dialString.filter { it.isDigit() || it == '+' }
+        val hasCallPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.CALL_PHONE
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+        if (sanitized.length >= 3 && hasCallPermission) {
+            val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$sanitized")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryStartIntent(callIntent)) {
+                return@runCatching if (resolvedContact != null) {
+                    "Calling ${resolvedContact.displayName} ($sanitized) on speakerphone"
+                } else {
+                    "Calling $sanitized on speakerphone"
+                }
+            }
+        }
+
         val uri = if (sanitized.isNotBlank()) Uri.parse("tel:$sanitized") else Uri.parse("tel:")
         val intent = Intent(Intent.ACTION_DIAL, uri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -798,7 +886,7 @@ class JarvisSystemController(
         if (resolvedContact != null) {
             "Dialer opened for ${resolvedContact.displayName} ($sanitized)"
         } else {
-            "Dialer opened${if (sanitized.isNotBlank()) " for $sanitized" else " ($phoneOrQuery)"}"
+            "Dialer opened${if (sanitized.isNotBlank()) " for $sanitized" else " ($phoneOrQuery — grant Contacts/Call permission for direct calling)"}"
         }
     }
 

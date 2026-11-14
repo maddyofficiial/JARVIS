@@ -85,6 +85,10 @@ import com.example.ui.viewmodel.DataState
 import com.example.ui.viewmodel.JarvisUiState
 import androidx.compose.ui.platform.LocalView
 
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Security
+import android.os.Build
+
 @Composable
 fun EngineScreen(
     uiState: JarvisUiState,
@@ -101,10 +105,26 @@ fun EngineScreen(
     onNavigateToVault: () -> Unit,
     onToggleAudioRecordVoice: () -> Unit = {},
     onOpenLiveVoiceTab: () -> Unit = {},
+    onStartLiveVoiceSession: () -> Unit = {},
     onSelectVisualEffectsMode: (VisualEffectsMode) -> Unit = {},
     onToggleAlwaysOnWake: (Boolean) -> Unit = {},
     onEnrollOwnerVoice: () -> Unit = {},
-    onToggleOwnerVoiceLock: (Boolean) -> Unit = {}
+    onToggleOwnerVoiceLock: (Boolean) -> Unit = {},
+    onOpenAccessibilitySettings: () -> Unit = {},
+    onToggleFloatingOverlay: () -> Unit = {},
+    onToggleSentryMode: () -> Unit = {},
+    onTriggerBeacon: () -> Unit = {},
+    onOpenPermissionsGuide: () -> Unit = {},
+    onCycleVoiceStrictness: () -> Unit = {},
+    onRunSystemDiagnosticReport: () -> Unit = {},
+    onStartQuickTimer: (Int) -> Unit = {},
+    onStartFocusPomodoro: () -> Unit = {},
+    onProcessClipboardWithAi: (String) -> Unit = {},
+    onOpenDirectWhatsAppNumber: (String, String) -> Unit = { _, _ -> },
+    onAdjustBrightness: (Int) -> Unit = {},
+    onTriggerSosEmergency: () -> Unit = {},
+    onAuthenticateBiometric: () -> Unit = {},
+    onToggleVaultBiometricGate: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
@@ -122,6 +142,21 @@ fun EngineScreen(
             animationManager.triggerMicrophoneHaptic(hostView, activating = true)
             onToggleAudioRecordVoice()
         }
+    }
+
+    val liveVoicePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            animationManager.triggerMicrophoneHaptic(hostView, activating = true)
+            onStartLiveVoiceSession()
+        }
+    }
+
+    val allPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        onOpenPermissionsGuide()
     }
 
     val wakePermissionLauncher = rememberLauncherForActivityResult(
@@ -143,6 +178,33 @@ fun EngineScreen(
         } else {
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
+    }
+
+    val handleLiveVoiceClick = {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            animationManager.triggerMicrophoneHaptic(hostView, activating = true)
+            onStartLiveVoiceSession()
+        } else {
+            liveVoicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val handleGrantAllPermissionsClick = {
+        onOpenPermissionsGuide()
+        val perms = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            add(Manifest.permission.CALL_PHONE)
+            add(Manifest.permission.READ_CONTACTS)
+            add(Manifest.permission.CAMERA)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        allPermissionsLauncher.launch(perms.toTypedArray())
     }
 
     val handleEnrollVoiceClick = {
@@ -406,7 +468,7 @@ fun EngineScreen(
                     visualEffectsMode = uiState.visualEffectsMode,
                     onSelectVisualEffectsMode = onSelectVisualEffectsMode,
                     onToggleMic = handleMicClick,
-                    onOpenLiveVoice = onOpenLiveVoiceTab,
+                    onOpenLiveVoice = handleLiveVoiceClick,
                     isAlwaysOnWakeEnabled = uiState.isAlwaysOnWakeEnabled,
                     isWakeSleeping = uiState.isWakeSleeping,
                     isOwnerVoiceEnrolled = uiState.isOwnerVoiceEnrolled,
@@ -431,6 +493,79 @@ fun EngineScreen(
                         } else {
                             handleEnrollVoiceClick()
                         }
+                    }
+                )
+            }
+
+            item {
+                OsPowerAndPermissionsHubCard(
+                    isAccessibilityEnabled = uiState.hardwareTelemetry.isAccessibilityEnabled,
+                    isOverlayEnabled = uiState.hardwareTelemetry.isOverlayActive,
+                    isSentryArmed = uiState.hardwareTelemetry.isSentryArmed,
+                    isLiveConnected = uiState.isLiveConnected,
+                    onStartLiveVoice = handleLiveVoiceClick,
+                    onGrantAllPermissions = handleGrantAllPermissionsClick,
+                    onOpenAccessibility = onOpenAccessibilitySettings,
+                    onToggleFloatingOverlay = onToggleFloatingOverlay,
+                    onToggleSentry = onToggleSentryMode,
+                    onTriggerBeacon = onTriggerBeacon
+                )
+            }
+
+            item {
+                CyberneticTelemetryAndCommandDeckCard(
+                    uiState = uiState,
+                    onEnrollOwnerVoice = handleEnrollVoiceClick,
+                    onToggleOwnerVoiceLock = {
+                        if (uiState.isOwnerVoiceEnrolled) {
+                            onToggleOwnerVoiceLock(!uiState.isOwnerVoiceOnlyLocked)
+                        } else {
+                            handleEnrollVoiceClick()
+                        }
+                    },
+                    onCycleVoiceStrictness = {
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onCycleVoiceStrictness()
+                    },
+                    onRunSystemDiagnosticReport = {
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onRunSystemDiagnosticReport()
+                    },
+                    onStartQuickTimer = { secs ->
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onStartQuickTimer(secs)
+                    },
+                    onStartFocusPomodoro = {
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onStartFocusPomodoro()
+                    },
+                    onProcessClipboardWithAi = { mode ->
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onProcessClipboardWithAi(mode)
+                    },
+                    onOpenDirectWhatsAppNumber = { num, msg ->
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onOpenDirectWhatsAppNumber(num, msg)
+                    },
+                    onAdjustBrightness = { pct ->
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onAdjustBrightness(pct)
+                    },
+                    onTriggerSosEmergency = {
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onTriggerSosEmergency()
+                    },
+                    onQuickCommand = { cmd ->
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onSendPrompt(cmd)
+                    },
+                    onAuthenticateBiometric = {
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onAuthenticateBiometric()
+                    },
+                    onToggleVaultBiometricGate = {
+                        animationManager.triggerActionConfirmationHaptic(hostView)
+                        onToggleVaultBiometricGate()
                     }
                 )
             }
@@ -464,7 +599,7 @@ fun EngineScreen(
             }
         }
 
-        // Bottom Command Input + Voice Button
+        // Bottom Command Input + Voice Button + Live Voice Button
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -507,6 +642,30 @@ fun EngineScreen(
                             contentDescription = if (uiState.isRecordingAudio) "Stop Recording" else "Voice Input"
                         )
                     }
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                IconButton(
+                    onClick = handleLiveVoiceClick,
+                    colors = IconButtonDefaults.iconButtonColors(
+                        containerColor = if (uiState.isLiveConnected)
+                            JarvisEmerald
+                        else
+                            MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = if (uiState.isLiveConnected)
+                            MaterialTheme.colorScheme.onPrimary
+                        else
+                            MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("live_voice_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = "Live Voice"
+                    )
                 }
 
                 Spacer(modifier = Modifier.width(8.dp))
@@ -573,6 +732,166 @@ fun EngineScreen(
 }
 
 @Composable
+private fun OsPowerAndPermissionsHubCard(
+    isAccessibilityEnabled: Boolean,
+    isOverlayEnabled: Boolean,
+    isSentryArmed: Boolean,
+    isLiveConnected: Boolean,
+    onStartLiveVoice: () -> Unit,
+    onGrantAllPermissions: () -> Unit,
+    onOpenAccessibility: () -> Unit,
+    onToggleFloatingOverlay: () -> Unit,
+    onToggleSentry: () -> Unit,
+    onTriggerBeacon: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        ),
+        border = BorderStroke(
+            1.dp,
+            if (isAccessibilityEnabled) JarvisEmerald.copy(alpha = 0.5f) else JarvisAmber.copy(alpha = 0.7f)
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Security,
+                        contentDescription = null,
+                        tint = if (isAccessibilityEnabled) JarvisEmerald else JarvisAmber,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "FULL-POWER OS & PERMISSIONS HUB",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onGrantAllPermissions() }
+                        .testTag("grant_all_permissions_button")
+                ) {
+                    Text(
+                        text = "Allow All Permissions",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            // Accessibility Status Banner (Required for Screenshot, Scroll, Lock Screen & WhatsApp Auto-Send)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onOpenAccessibility() }
+                    .testTag("accessibility_power_toggle"),
+                color = if (isAccessibilityEnabled)
+                    JarvisEmerald.copy(alpha = 0.16f)
+                else
+                    JarvisAmber.copy(alpha = 0.18f),
+                border = BorderStroke(
+                    1.dp,
+                    if (isAccessibilityEnabled) JarvisEmerald else JarvisAmber
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isAccessibilityEnabled)
+                                "Accessibility Control: ACTIVE (100% Access)"
+                            else
+                                "Enable 'Jarvis OS' Accessibility (Tap Here)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (isAccessibilityEnabled) JarvisEmerald else JarvisAmber,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Required for Screenshot, Scroll, Lock Screen & WhatsApp Chat Auto-Send",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = if (isAccessibilityEnabled) "READY" else "ENABLE",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isAccessibilityEnabled) JarvisEmerald else JarvisAmber,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            // Quick OS Power Chips Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = isLiveConnected,
+                    onClick = onStartLiveVoice,
+                    label = { Text(if (isLiveConnected) "Live Voice: ON" else "Live Voice AI") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.GraphicEq,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("hub_live_voice_chip")
+                )
+
+                FilterChip(
+                    selected = isOverlayEnabled,
+                    onClick = onToggleFloatingOverlay,
+                    label = { Text(if (isOverlayEnabled) "Floating HUD: ON" else "Floating HUD Overlay") },
+                    modifier = Modifier.testTag("hub_floating_overlay_chip")
+                )
+
+                FilterChip(
+                    selected = isSentryArmed,
+                    onClick = onToggleSentry,
+                    label = { Text(if (isSentryArmed) "Sentry Guard: ARMED" else "Arm Sentry Guard") },
+                    modifier = Modifier.testTag("hub_sentry_chip")
+                )
+
+                FilterChip(
+                    selected = false,
+                    onClick = onTriggerBeacon,
+                    label = { Text("100% Audio Beacon") },
+                    modifier = Modifier.testTag("hub_beacon_chip")
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun QuickLaunchGridCard(
     onQuickCommand: (String) -> Unit
 ) {
@@ -595,11 +914,14 @@ private fun QuickLaunchGridCard(
             val starterCommands = listOf(
                 "Open WhatsApp" to "Launch WhatsApp / Send Msg",
                 "Open Instagram and search" to "Instagram Search / Story / Reels",
+                "Jarvis system report" to "Full Spoken Hardware & Thermal Report",
+                "5 minute ka timer laga" to "Start 5-Min Countdown Timer",
+                "Focus mode start" to "25-Min Focus Pomodoro + Vibrate",
+                "Clipboard summarize kr" to "AI Summarize Copied Clipboard",
                 "Activate Sentry Mode" to "Anti-Theft Motion Sentry",
                 "Where are you Jarvis" to "100% Audio & Strobe Beacon",
                 "Floating overlay" to "System-Wide Arc-Reactor HUD",
                 "Take screenshot" to "Capture System Screenshot",
-                "Reset memory" to "Purge Legacy Notes · Fresh OS",
                 "/wallpaper Arc Reactor Cyan AMOLED HUD" to "Apply Arc Reactor Wallpaper"
             )
 
@@ -632,6 +954,406 @@ private fun QuickLaunchGridCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CyberneticTelemetryAndCommandDeckCard(
+    uiState: JarvisUiState,
+    onEnrollOwnerVoice: () -> Unit,
+    onToggleOwnerVoiceLock: () -> Unit,
+    onCycleVoiceStrictness: () -> Unit,
+    onRunSystemDiagnosticReport: () -> Unit,
+    onStartQuickTimer: (Int) -> Unit,
+    onStartFocusPomodoro: () -> Unit,
+    onProcessClipboardWithAi: (String) -> Unit,
+    onOpenDirectWhatsAppNumber: (String, String) -> Unit,
+    onAdjustBrightness: (Int) -> Unit,
+    onTriggerSosEmergency: () -> Unit,
+    onQuickCommand: (String) -> Unit,
+    onAuthenticateBiometric: () -> Unit = {},
+    onToggleVaultBiometricGate: () -> Unit = {}
+) {
+    val diag = uiState.deepDiagnostics
+    var showDirectWhatsAppDialog by remember { mutableStateOf(false) }
+    var directPhoneInput by remember { mutableStateOf("") }
+    var directMsgInput by remember { mutableStateOf("") }
+
+    if (showDirectWhatsAppDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDirectWhatsAppDialog = false },
+            title = { Text("Direct WhatsApp (Unsaved Number)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Open a WhatsApp chat directly without saving the phone number to Contacts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = directPhoneInput,
+                        onValueChange = { directPhoneInput = it },
+                        label = { Text("10-Digit Mobile Number") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = directMsgInput,
+                        onValueChange = { directMsgInput = it },
+                        label = { Text("Optional Message") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        if (directPhoneInput.isNotBlank()) {
+                            onOpenDirectWhatsAppNumber(directPhoneInput, directMsgInput)
+                            showDirectWhatsAppDialog = false
+                        }
+                    }
+                ) {
+                    Text("Open WhatsApp")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showDirectWhatsAppDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 1. Strict 24D MFCC + Formant + Pitch Voice Biometric Security Header
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (uiState.isOwnerVoiceOnlyLocked)
+                    JarvisEmerald.copy(alpha = 0.16f)
+                else
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                border = BorderStroke(
+                    1.dp,
+                    if (uiState.isOwnerVoiceOnlyLocked) JarvisEmerald else MaterialTheme.colorScheme.outline
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (uiState.isOwnerVoiceOnlyLocked)
+                                    "OWNER VOICE LOCK: ACTIVE (${uiState.voiceStrictnessPercent}% STRICT)"
+                                else
+                                    "24D MFCC + PITCH VOICE BIOMETRIC SHIELD",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (uiState.isOwnerVoiceOnlyLocked) JarvisEmerald else MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (uiState.isOwnerVoiceEnrolled) {
+                                    val pitchInfo = if (uiState.enrolledPitchHz > 0) "Pitch ${uiState.enrolledPitchHz}Hz · " else ""
+                                    val matchInfo = uiState.lastSpeakerMatchPercent?.let { "Last Match $it% · " }.orEmpty()
+                                    "${pitchInfo}${matchInfo}Rejects other people's voices"
+                                } else {
+                                    "Auto-calibrates on your first command or tap 'Train My Voice'"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onCycleVoiceStrictness() }
+                                .testTag("voice_strictness_button")
+                        ) {
+                            Text(
+                                text = "Strict: ${uiState.voiceStrictnessPercent}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (uiState.isOwnerVoiceOnlyLocked)
+                                JarvisEmerald.copy(alpha = 0.24f)
+                            else
+                                MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onToggleOwnerVoiceLock() }
+                                .testTag("owner_voice_lock_card_btn")
+                        ) {
+                            Text(
+                                text = if (uiState.isOwnerVoiceOnlyLocked) "Only My Voice: ON" else "Enable Only My Voice",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (uiState.isOwnerVoiceOnlyLocked) JarvisEmerald else MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onEnrollOwnerVoice() }
+                                .testTag("retrain_owner_voice_btn")
+                        ) {
+                            Text(
+                                text = if (uiState.calibrationSummary.isThirtySecondCalibrated)
+                                    "30s Voice Calibrated"
+                                else
+                                    "30s Voice Calibration",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                    // BiometricPrompt Hardware Identity & Vault Security Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (uiState.biometricSecurityState.isVaultBiometricGateEnabled)
+                                JarvisEmerald.copy(alpha = 0.22f)
+                            else
+                                MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (uiState.biometricSecurityState.isVaultBiometricGateEnabled)
+                                    JarvisEmerald
+                                else
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onToggleVaultBiometricGate() }
+                                .testTag("vault_biometric_gate_toggle_btn")
+                        ) {
+                            Text(
+                                text = if (uiState.biometricSecurityState.isVaultBiometricGateEnabled)
+                                    "Biometric Vault Lock: ON"
+                                else
+                                    "Arm BiometricPrompt Vault Lock",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (uiState.biometricSecurityState.isVaultBiometricGateEnabled)
+                                    JarvisEmerald
+                                else
+                                    MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onAuthenticateBiometric() }
+                                .testTag("verify_biometric_identity_btn")
+                        ) {
+                            Text(
+                                text = if (uiState.biometricSecurityState.isIdentityVerifiedSession)
+                                    "Biometric Verified"
+                                else
+                                    "Verify Identity",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Live Hardware, Thermal, RAM, Storage, Network & 3-Axis G-Force Telemetry Bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "LIVE TELEMETRY & 12-FEATURE DECK",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${diag.batteryTempCelsius}°C · RAM ${diag.ramUsagePercent}% · ${diag.gForceMagnitude}G",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisEmerald,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TelemetryMetricBadge(
+                    title = "THERMAL / VOLT",
+                    value = "${diag.batteryTempCelsius}°C · ${diag.batteryVoltageMv}mV",
+                    sub = diag.chargingSourceLabel
+                )
+                TelemetryMetricBadge(
+                    title = "MEMORY (RAM)",
+                    value = "${diag.ramUsedGb}/${diag.ramTotalGb} GB",
+                    sub = "${diag.ramUsagePercent}% Used"
+                )
+                TelemetryMetricBadge(
+                    title = "STORAGE",
+                    value = "${diag.storageFreeGb} GB Free",
+                    sub = "of ${diag.storageTotalGb} GB"
+                )
+                TelemetryMetricBadge(
+                    title = "NETWORK / IP",
+                    value = "${diag.networkTransportLabel} · ${diag.networkDownlinkMbps}Mbps",
+                    sub = diag.localIpAddress
+                )
+                TelemetryMetricBadge(
+                    title = "3-AXIS SENSOR",
+                    value = "${diag.gForceMagnitude} G-Force",
+                    sub = "${diag.deviceTiltDegrees}° Tilt"
+                )
+            }
+
+            // 3. 12-Feature Interactive Cybernetic Command Deck Chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DeckActionChip("1. System Report", onClick = onRunSystemDiagnosticReport)
+                DeckActionChip("2. 5m Timer", onClick = { onStartQuickTimer(300) })
+                DeckActionChip("3. 25m Focus Mode", onClick = onStartFocusPomodoro)
+                DeckActionChip("4. AI Clipboard Summary", onClick = { onProcessClipboardWithAi("SUMMARIZE") })
+                DeckActionChip("5. Save Clipboard to Vault", onClick = { onProcessClipboardWithAi("SAVE_VAULT") })
+                DeckActionChip("6. Unsaved WhatsApp #", onClick = { showDirectWhatsAppDialog = true })
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DeckActionChip("7. Brightness 100%", onClick = { onAdjustBrightness(100) })
+                DeckActionChip("8. Night Dim 20%", onClick = { onAdjustBrightness(20) })
+                DeckActionChip("9. Screenshot", onClick = { onQuickCommand("Take screenshot") })
+                DeckActionChip("10. Auto-Scroll Cruise", onClick = { onQuickCommand("Cruise scroll") })
+                DeckActionChip("11. Lock Screen", onClick = { onQuickCommand("Lock screen") })
+                DeckActionChip("12. SOS Emergency", isAlert = true, onClick = onTriggerSosEmergency)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TelemetryMetricBadge(
+    title: String,
+    value: String,
+    sub: String
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeckActionChip(
+    label: String,
+    isAlert: Boolean = false,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (isAlert)
+            MaterialTheme.colorScheme.errorContainer
+        else
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+        border = BorderStroke(
+            1.dp,
+            if (isAlert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+        ),
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onClick() }
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (isAlert) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+        )
     }
 }
 

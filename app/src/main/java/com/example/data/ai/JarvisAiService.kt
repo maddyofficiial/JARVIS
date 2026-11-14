@@ -514,11 +514,15 @@ class JarvisAiService(private val appContext: Context) {
         if (fallbackTts == null) {
             fallbackTts = TextToSpeech(appContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
-                    fallbackTts?.language = Locale.US
+                    fallbackTts?.language = Locale.UK
+                    fallbackTts?.setPitch(0.82f)
+                    fallbackTts?.setSpeechRate(1.05f)
                     fallbackTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_tts")
                 }
             }
         } else {
+            fallbackTts?.setPitch(0.82f)
+            fallbackTts?.setSpeechRate(1.05f)
             fallbackTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_tts")
         }
     }

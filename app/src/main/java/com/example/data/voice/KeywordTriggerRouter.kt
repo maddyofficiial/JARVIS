@@ -51,6 +51,19 @@ sealed interface KeywordTriggerAction {
         val replyText: String,
         val senderQuery: String = ""
     ) : KeywordTriggerAction
+    data class DirectCall(val targetNameOrNumber: String) : KeywordTriggerAction
+    data class InAppChatOrSend(
+        val contactName: String = "",
+        val messageText: String = ""
+    ) : KeywordTriggerAction
+    data object InstantWakeUp : KeywordTriggerAction
+    data object RunSystemDiagnosticReport : KeywordTriggerAction
+    data class StartCountdownTimer(val seconds: Int, val label: String = "J.A.R.V.I.S. Timer") : KeywordTriggerAction
+    data class StartFocusPomodoro(val minutes: Int = 25) : KeywordTriggerAction
+    data class SmartClipboardAction(val mode: String = "READ") : KeywordTriggerAction // "READ", "SAVE_TO_VAULT", "SUMMARIZE"
+    data class AdjustBrightness(val percent: Int) : KeywordTriggerAction
+    data object TriggerSosEmergency : KeywordTriggerAction
+    data class DirectWhatsAppNumber(val phoneDigits: String, val messageText: String = "") : KeywordTriggerAction
     data class RunProtocol(val protocolName: String) : KeywordTriggerAction
     data class TriggerSkill(val command: String) : KeywordTriggerAction
 }
@@ -78,13 +91,29 @@ object KeywordTriggerRouter {
     )
 
     fun matchKeywordTrigger(rawPhrase: String): KeywordTriggerAction? {
+        val rawLower = rawPhrase.trim().lowercase()
         val cleaned = rawPhrase
             .trim()
-            .replace(Regex("(?i)^(hey|hi|ok|oye|hello|sun|suno|bhai)?\\s*jarvis[,:\\s-]*"), "")
+            .replace(Regex("(?i)^(hey|hi|ok|oye|hello|sun|suno|bhai|listen)?\\s*(jarvis|जार्विस)[,:\\s-]*"), "")
             .trim()
-        val rawLower = rawPhrase.trim().lowercase()
-        if (cleaned.isEmpty() && !rawLower.contains("jarvis")) return null
         val lower = cleaned.lowercase()
+
+        // 0. Instant "Jarvis" Wake Activation ("Jarvis", "Hey Jarvis", "Jarvis chalu ho ja", "Jarvis online")
+        if (cleaned.isEmpty() && (rawLower.contains("jarvis") || rawLower.contains("जार्विस"))) {
+            return KeywordTriggerAction.InstantWakeUp
+        }
+        if (lower == "jarvis" ||
+            lower == "chalu ho ja" ||
+            lower == "system chalu kr" ||
+            lower == "system on" ||
+            lower == "online ho ja" ||
+            lower == "activate system" ||
+            lower == "are you there" ||
+            lower == "sun raha hai"
+        ) {
+            return KeywordTriggerAction.InstantWakeUp
+        }
+        if (cleaned.isEmpty()) return null
 
         // 1. Universal immediate STOP / RUKO / CHUP interrupt
         if (rawLower in stopPhrases ||
@@ -102,6 +131,74 @@ object KeywordTriggerRouter {
         }
         if (lower in cancelPhrases) {
             return KeywordTriggerAction.CancelPendingAction
+        }
+
+        // 2b. Advanced System Diagnostics, Thermal, RAM, Storage, Network Speed, Timer, Pomodoro, Clipboard, Brightness, SOS
+        if (lower.contains("system report") ||
+            lower.contains("diagnostic") ||
+            lower.contains("battery temp") ||
+            lower.contains("phone garam") ||
+            lower.contains("thermal") ||
+            lower.contains("ram status") ||
+            lower.contains("ram check") ||
+            lower.contains("storage check") ||
+            lower.contains("kitni memory") ||
+            lower.contains("network speed") ||
+            lower.contains("internet speed") ||
+            lower.contains("wifi speed")
+        ) {
+            return KeywordTriggerAction.RunSystemDiagnosticReport
+        }
+
+        if (lower.contains("timer")) {
+            val minsMatch = Regex("(\\d+)\\s*(?:min|minute|minutes|mint)").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val secsMatch = Regex("(\\d+)\\s*(?:sec|second|seconds)").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val anyNum = Regex("(\\d+)").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val totalSeconds = when {
+                minsMatch != null -> minsMatch * 60 + (secsMatch ?: 0)
+                secsMatch != null -> secsMatch
+                anyNum != null -> anyNum * 60
+                else -> 300
+            }
+            return KeywordTriggerAction.StartCountdownTimer(seconds = totalSeconds)
+        }
+
+        if (lower.contains("pomodoro") || lower.contains("focus mode") || lower.contains("deep work")) {
+            val mins = Regex("(\\d+)").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 25
+            return KeywordTriggerAction.StartFocusPomodoro(minutes = mins.coerceIn(5, 120))
+        }
+
+        if (lower.contains("clipboard")) {
+            val mode = when {
+                lower.contains("save") || lower.contains("vault") -> "SAVE_TO_VAULT"
+                lower.contains("summar") || lower.contains("explain") || lower.contains("translate") -> "SUMMARIZE"
+                else -> "READ"
+            }
+            return KeywordTriggerAction.SmartClipboardAction(mode)
+        }
+
+        if (lower.contains("brightness") || lower.contains("chamk") || lower.contains("roshni")) {
+            val num = Regex("(\\d{1,3})").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val pct = when {
+                num != null -> num.coerceIn(5, 100)
+                lower.contains("full") || lower.contains("max") || lower.contains("badha") || lower.contains("tez") -> 100
+                lower.contains("low") || lower.contains("dim") || lower.contains("kam") -> 20
+                else -> 65
+            }
+            return KeywordTriggerAction.AdjustBrightness(pct)
+        }
+
+        if (lower == "sos" || lower.contains("sos protocol") || lower.contains("emergency help") || lower.contains("bachao")) {
+            return KeywordTriggerAction.TriggerSosEmergency
+        }
+
+        // Direct WhatsApp to unsaved 10+ digit number
+        val tenDigitMatch = Regex("(\\+?\\d[\\d\\s-]{9,13}\\d)").find(cleaned)?.groupValues?.getOrNull(1)
+        if (tenDigitMatch != null && (lower.contains("whatsapp") || lower.contains("msg") || lower.contains("chat"))) {
+            val digits = tenDigitMatch.filter { it.isDigit() }
+            if (digits.length >= 10) {
+                return KeywordTriggerAction.DirectWhatsAppNumber(phoneDigits = digits)
+            }
         }
 
         // 3. Screenshot ("screenshot le", "ss le", "take screenshot", "screen capture")
@@ -125,9 +222,14 @@ object KeywordTriggerRouter {
             return KeywordTriggerAction.WakeAndUnlockPhone
         }
 
-        // 5. Owner Voice Biometrics & Always-On Wake controls
+        // 5. Owner Voice Biometrics, 30s Voice Calibration & Always-On Wake controls
         if (lower.contains("enroll my voice") ||
+            lower.contains("voice calibration") ||
+            lower.contains("calibrate my voice") ||
+            lower.contains("calibrate voice") ||
+            lower.contains("30 second voice") ||
             lower.contains("meri aawaz") ||
+            lower.contains("meri awaaz") ||
             lower.contains("meri voice save") ||
             lower.contains("train my voice") ||
             lower.contains("voice recognition set")
@@ -227,7 +329,7 @@ object KeywordTriggerRouter {
         if (lower.contains("recent app") || lower.contains("recents")) {
             return KeywordTriggerAction.SystemNavigation("RECENTS")
         }
-        if ((lower.contains("lock screen") || lower.contains("phone lock kr") || lower.contains("screen lock")) && !lower.contains("unlock")) {
+        if ((lower.contains("lock screen") || lower.contains("phone lock") || lower.contains("lock phone") || lower.contains("screen lock") || lower == "lock kr" || lower == "lock karo") && !lower.contains("unlock")) {
             return KeywordTriggerAction.SystemNavigation("LOCK_SCREEN")
         }
         if (lower.contains("scroll") || lower.contains("swipe")) {
@@ -241,20 +343,68 @@ object KeywordTriggerRouter {
             return KeywordTriggerAction.SystemNavigation(nav)
         }
 
-        // 11. Volume & Ringer Mode ("volume 80", "full volume", "phone silent kr", "vibrate mode")
+        // 11. Volume & Ringer Mode ("volume 80", "full volume", "phone silent kr", "silent kr", "mute", "vibrate mode")
+        if (lower.contains("silent") || lower == "mute" || lower.contains("mute kr") || lower.contains("mute karo") || lower.contains("vibrate mode") || lower.contains("vibrate kr") || lower.contains("normal mode") || lower.contains("ring mode")) {
+            return KeywordTriggerAction.SetVolumeOrRinger(ringerMode = lower)
+        }
         if (lower.contains("volume") || lower.contains("aawaz")) {
             val num = Regex("(\\d{1,3})").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
             val targetVol = when {
                 num != null -> num.coerceIn(0, 100)
-                lower.contains("full") || lower.contains("max") -> 100
+                lower.contains("full") || lower.contains("max") || lower.contains("badha") || lower.contains("tez") -> 100
                 lower.contains("low") || lower.contains("kam") -> 25
-                lower.contains("mute") || lower.contains("zero") -> 0
+                lower.contains("mute") || lower.contains("band") || lower.contains("zero") -> 0
                 else -> 75
             }
             return KeywordTriggerAction.SetVolumeOrRinger(volumePercent = targetVol)
         }
-        if (lower.contains("silent mode") || lower.contains("phone silent") || lower.contains("vibrate mode") || lower.contains("normal mode")) {
-            return KeywordTriggerAction.SetVolumeOrRinger(ringerMode = lower)
+
+        // 11b. In-App Chat Opening & Message Sending ("Aman ki chat khol", "isko msg bhej ki...", "msg bhej...")
+        if (lower.contains("chat khol") || (lower.contains("open ") && lower.contains(" chat"))) {
+            val contact = cleaned
+                .replace(Regex("(?i)(ek kaam kr|bhai|zara|ki chat khol de|ki chat khol|ka chat khol|chat khol de|chat khol|open|chat|with|of|on whatsapp|on insta|karo|kr|de)"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (contact.isNotBlank()) {
+                return KeywordTriggerAction.InAppChatOrSend(contactName = contact, messageText = "")
+            }
+        }
+        if (lower.startsWith("isko msg") ||
+            lower.startsWith("isko message") ||
+            lower.startsWith("msg bhej") ||
+            lower.startsWith("message bhej") ||
+            lower.startsWith("send message") ||
+            lower.startsWith("send msg") ||
+            lower.startsWith("type ") ||
+            lower.contains("ye msg bhej") ||
+            lower.contains("yeh msg bhej")
+        ) {
+            val msgBody = cleaned
+                .replaceFirst(
+                    Regex("(?i)^(ek kaam kr|bhai|tu|isko|usko|ye|yeh)?\\s*(msg|message|type)?\\s*(bhej de|bhejo|bhej|send kr|send karo|send|karo|kr|de)?\\s*(isko|usko)?\\s*(ki|saying|that)?\\s*[:,-]?\\s*"),
+                    ""
+                )
+                .trim()
+            if (msgBody.isNotBlank()) {
+                return KeywordTriggerAction.InAppChatOrSend(contactName = "", messageText = msgBody)
+            }
+        }
+
+        // 11c. Direct Call ("call Rahul", "Rahul ko call kr", "phone mila", "call mila")
+        if (lower.startsWith("call ") ||
+            lower.contains(" ko call") ||
+            lower.contains("call mila") ||
+            lower.contains("phone mila") ||
+            lower.contains("number mila") ||
+            lower.startsWith("dial ")
+        ) {
+            val target = cleaned
+                .replace(Regex("(?i)(ek kaam kr|bhai|tu|zara|call|phone|number|dial|ko|par|pe|karo|kr|de|laga|lagao|mila|milao)"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (target.isNotBlank()) {
+                return KeywordTriggerAction.DirectCall(targetNameOrNumber = target)
+            }
         }
 
         // 12. "Create new note" / "New note" / "Naya note banao"
@@ -344,12 +494,6 @@ object KeywordTriggerRouter {
         val openAppMatch = parseGenericAppOpenOrSettings(cleaned, lower)
         if (openAppMatch != null) {
             return openAppMatch
-        }
-
-        // 18. Direct Call / Message ("call <name/number>", "<name> ko call kr")
-        if (lower.startsWith("call ") || lower.contains(" ko call ")) {
-            val target = cleaned.replace(Regex("(?i)(call|ko|karo|kr|de|laga|lagao|milao)"), " ").trim()
-            return KeywordTriggerAction.TriggerSkill("/call $target")
         }
 
         // 19. Quick Skill & Protocol triggers

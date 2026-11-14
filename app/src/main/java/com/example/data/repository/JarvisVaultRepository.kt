@@ -2,6 +2,10 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.local.ChatMessageEntity
+import com.example.data.local.JarvisLocalDatabase
+import com.example.data.local.JarvisVaultLocalDao
+import com.example.data.local.VaultNoteEntity
 import com.example.data.model.ChatMessage
 import com.example.data.model.Skill
 import com.example.data.model.VaultNote
@@ -24,12 +28,16 @@ import kotlinx.coroutines.tasks.await
 typealias VaultRepository = JarvisVaultRepository
 typealias FirestoreVaultRepository = JarvisVaultRepository
 
-class JarvisVaultRepository(private val db: FirebaseFirestore) {
+class JarvisVaultRepository(
+    private val db: FirebaseFirestore,
+    private val localDao: JarvisVaultLocalDao? = null
+) {
 
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
+        db = FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        ),
+        localDao = JarvisLocalDatabase.getInstance(context).vaultLocalDao()
     )
 
     private val auth = Firebase.auth
@@ -119,6 +127,19 @@ class JarvisVaultRepository(private val db: FirebaseFirestore) {
                 )
                 docRef.set(createPayload).await()
             }
+            runCatching {
+                localDao?.upsertNote(
+                    VaultNoteEntity(
+                        id = noteId,
+                        userId = uid,
+                        fileName = fileName.take(100),
+                        title = title.take(120),
+                        category = category,
+                        content = content.take(20000),
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+            }
             noteId
         } catch (e: CancellationException) {
             throw e
@@ -133,6 +154,7 @@ class JarvisVaultRepository(private val db: FirebaseFirestore) {
         val docRef = db.collection("users").document(uid).collection("vault_notes").document(noteId)
         try {
             docRef.delete().await()
+            runCatching { localDao?.deleteNoteById(noteId) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -296,6 +318,20 @@ class JarvisVaultRepository(private val db: FirebaseFirestore) {
         )
         try {
             docRef.set(payload).await()
+            runCatching {
+                localDao?.upsertChatMessage(
+                    ChatMessageEntity(
+                        id = docRef.id,
+                        userId = uid,
+                        role = role,
+                        content = content.take(30000).ifBlank { "..." },
+                        modelUsed = modelUsed.take(80),
+                        skillCommand = skillCommand.take(60),
+                        groundingSummary = groundingSummary.take(5000),
+                        createdAtMs = System.currentTimeMillis()
+                    )
+                )
+            }
             docRef.id
         } catch (e: CancellationException) {
             throw e
@@ -307,6 +343,7 @@ class JarvisVaultRepository(private val db: FirebaseFirestore) {
 
     suspend fun clearChatHistory(): Result<Unit> = runCatching {
         val uid = requireUserId()
+        runCatching { localDao?.clearChatHistoryForUser(uid) }
         val colRef = db.collection("users").document(uid).collection("chat_messages")
         try {
             val snap = colRef.get().await()

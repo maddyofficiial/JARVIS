@@ -63,6 +63,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.voice.JarvisVoiceStateMachine
 import com.example.ui.gl.JarvisOpenGLCoreView
 import com.example.ui.theme.JarvisAmber
 import com.example.ui.theme.JarvisCyan
@@ -100,18 +109,28 @@ fun Jarvis3DFuturisticLogo(
     val animationManager = remember { JarvisAnimationManager() }
     val currentAudioLevel by rememberUpdatedState(audioLevel)
     var isLifecycleStarted by remember { mutableStateOf(true) }
+    var powerSaveEpoch by remember { mutableStateOf(0) }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             isLifecycleStarted = event.targetState.isAtLeast(Lifecycle.State.STARTED)
         }
+        val powerReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                powerSaveEpoch++
+            }
+        }
         lifecycleOwner.lifecycle.addObserver(observer)
+        runCatching {
+            context.registerReceiver(powerReceiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+        }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { context.unregisterReceiver(powerReceiver) }
         }
     }
 
-    LaunchedEffect(coreState, isLifecycleStarted) {
+    LaunchedEffect(coreState, isLifecycleStarted, powerSaveEpoch) {
         animationManager.setHudState(coreState, view)
         animationManager.syncEnvironmentState(
             context = context,
@@ -149,7 +168,7 @@ fun Jarvis3DFuturisticLogo(
             .testTag("jarvis_3d_futuristic_logo"),
         contentAlignment = Alignment.Center
     ) {
-        if (isLifecycleStarted) {
+        if (isLifecycleStarted && !animationManager.isBatterySaverActive) {
             JarvisOpenGLCoreView(
                 coreState = coreState,
                 audioLevel = currentAudioLevel,
@@ -157,7 +176,16 @@ fun Jarvis3DFuturisticLogo(
                 modifier = Modifier.fillMaxSize()
             )
         }
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    rotationX = animationManager.smoothedTiltPitchDeg
+                    rotationY = animationManager.smoothedTiltRollDeg
+                    cameraDistance = 12f * density
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
+        ) {
             animationManager.drawProceduralHud(this)
         }
     }
@@ -165,10 +193,9 @@ fun Jarvis3DFuturisticLogo(
 
 /**
  * Interactive 3D Procedural Geometric Core for J.A.R.V.I.S. powered by [JarvisAnimationManager].
- * Smoothly transitions between Standby, Listening, Thinking, and Speaking states, triggers
- * [android.view.HapticFeedbackConstants] vibrations on microphone activation and confirmation,
- * displays the unobtrusive [BatteryMonitor] indicator, and provides quick toggles for Always-On
- * "Jarvis" Wake and Owner Voice Biometric Lock.
+ * Smoothly transitions between Standby, Listening, Thinking, and Speaking states with GPU-accelerated
+ * [graphicsLayer] 3D transforms, throttles automatically when backgrounded or in Battery Saver mode,
+ * and displays live [JarvisVoiceStateMachine] state telemetry.
  */
 @Composable
 fun Jarvis3DProceduralCore(
@@ -194,21 +221,34 @@ fun Jarvis3DProceduralCore(
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentAudioLevel by rememberUpdatedState(audioLevel)
+    val voiceSessionSnapshot by JarvisVoiceStateMachine.snapshot.collectAsStateWithLifecycle()
 
     var isExpanded by rememberSaveable { mutableStateOf(false) }
     var isLifecycleStarted by remember { mutableStateOf(true) }
+    var powerSaveEpoch by remember { mutableStateOf(0) }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            isLifecycleStarted = event.targetState.isAtLeast(Lifecycle.State.STARTED)
+            val started = event.targetState.isAtLeast(Lifecycle.State.STARTED)
+            isLifecycleStarted = started
+            JarvisVoiceStateMachine.setAppInForeground(started)
+        }
+        val powerReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                powerSaveEpoch++
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
+        runCatching {
+            context.registerReceiver(powerReceiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+        }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { context.unregisterReceiver(powerReceiver) }
         }
     }
 
-    LaunchedEffect(coreState, isLifecycleStarted, visualEffectsMode) {
+    LaunchedEffect(coreState, isLifecycleStarted, visualEffectsMode, powerSaveEpoch) {
         animationManager.setHudState(coreState, view)
         animationManager.syncEnvironmentState(
             context = context,
@@ -245,7 +285,7 @@ fun Jarvis3DProceduralCore(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // 3D Procedural Canvas Viewport driven by JarvisAnimationManager
+                // 3D Procedural Canvas Viewport driven by JarvisAnimationManager with GPU acceleration
                 Box(
                     modifier = Modifier
                         .size(if (isExpanded) 142.dp else 94.dp)
@@ -268,7 +308,10 @@ fun Jarvis3DProceduralCore(
                         .testTag("jarvis_3d_core_canvas"),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isLifecycleStarted && visualEffectsMode != VisualEffectsMode.BATTERY_SAVER) {
+                    if (isLifecycleStarted &&
+                        visualEffectsMode != VisualEffectsMode.BATTERY_SAVER &&
+                        !animationManager.isBatterySaverActive
+                    ) {
                         JarvisOpenGLCoreView(
                             coreState = coreState,
                             audioLevel = currentAudioLevel,
@@ -276,7 +319,16 @@ fun Jarvis3DProceduralCore(
                             modifier = Modifier.matchParentSize()
                         )
                     }
-                    Canvas(modifier = Modifier.matchParentSize()) {
+                    Canvas(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .graphicsLayer {
+                                rotationX = animationManager.smoothedTiltPitchDeg
+                                rotationY = animationManager.smoothedTiltRollDeg
+                                cameraDistance = 12f * density
+                                compositingStrategy = CompositingStrategy.Offscreen
+                            }
+                    ) {
                         animationManager.drawProceduralHud(this)
                     }
                 }
@@ -299,7 +351,7 @@ fun Jarvis3DProceduralCore(
                                 border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.5f))
                             ) {
                                 Text(
-                                    text = if (isWakeSleeping) "MUTED ('JARVIS')" else coreState.statusTitle,
+                                    text = "${coreState.statusTitle} · ${voiceSessionSnapshot.state.badge}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = primaryAccent,
                                     fontWeight = FontWeight.Bold,

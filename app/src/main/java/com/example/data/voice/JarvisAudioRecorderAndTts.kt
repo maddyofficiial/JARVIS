@@ -76,9 +76,26 @@ class JarvisAudioRecorderAndTts(
             ttsEngine = TextToSpeech(context.applicationContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     isTtsReady = true
-                    ttsEngine?.language = Locale.US
-                    ttsEngine?.setSpeechRate(1.03f)
-                    ttsEngine?.setPitch(0.96f)
+                    ttsEngine?.language = Locale.UK
+                    // Explicitly select a Male voice from installed Android TTS voices so it never defaults to female
+                    runCatching {
+                        val availableVoices = ttsEngine?.voices.orEmpty()
+                        val maleVoice = availableVoices.firstOrNull { v ->
+                            v.locale.language.equals("en", ignoreCase = true) &&
+                                (v.name.contains("male", ignoreCase = true) ||
+                                    v.name.contains("iom", ignoreCase = true) ||
+                                    v.name.contains("gbd", ignoreCase = true) ||
+                                    v.name.contains("gba", ignoreCase = true) ||
+                                    v.name.contains("ind", ignoreCase = true) ||
+                                    v.name.contains("en-gb-x-rjs", ignoreCase = true) ||
+                                    v.name.contains("en-us-x-iom", ignoreCase = true))
+                        }
+                        if (maleVoice != null) {
+                            ttsEngine?.voice = maleVoice
+                        }
+                    }
+                    ttsEngine?.setSpeechRate(1.05f)
+                    ttsEngine?.setPitch(0.82f) // Deep male J.A.R.V.I.S. vocal resonance
                     ttsEngine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
                             _isSpeaking.value = true
@@ -87,17 +104,20 @@ class JarvisAudioRecorderAndTts(
 
                         override fun onDone(utteranceId: String?) {
                             _isSpeaking.value = false
+                            JarvisVoiceStateMachine.onSpeechOutputFinished()
                             speechStateCallback?.invoke(false)
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
                             _isSpeaking.value = false
+                            JarvisVoiceStateMachine.onSpeechOutputFinished()
                             speechStateCallback?.invoke(false)
                         }
 
                         override fun onError(utteranceId: String?, errorCode: Int) {
                             _isSpeaking.value = false
+                            JarvisVoiceStateMachine.onSpeechOutputFinished()
                             speechStateCallback?.invoke(false)
                         }
                     })
@@ -124,8 +144,9 @@ class JarvisAudioRecorderAndTts(
 
     /**
      * Starts capturing raw microphone audio using the Android [AudioRecord] API.
-     * Supports automatic end-of-speech silence detection ([onAutoSilenceDetected]) so the user
-     * can speak naturally without having to tap Stop manually.
+     * Supports automatic end-of-speech silence detection ([onAutoSilenceDetected]) and attaches
+     * hardware [android.media.audiofx.AcousticEchoCanceler] + [android.media.audiofx.NoiseSuppressor]
+     * via [JarvisVoiceStateMachine] to eliminate audio feedback loops.
      */
     @SuppressLint("MissingPermission")
     fun startRecording(
@@ -138,8 +159,9 @@ class JarvisAudioRecorderAndTts(
             return Result.failure(SecurityException("Microphone permission is required to record voice input."))
         }
 
-        // Stop any active TTS before opening the microphone
+        // Stop any active TTS and claim exclusive foreground microphone ownership in the state machine
         stopSpeaking()
+        JarvisVoiceStateMachine.acquireForegroundMic(ownerTag = "FOREGROUND_MIC", isLiveDuplex = false)
 
         return runCatching {
             val minBufferSize = AudioRecord.getMinBufferSize(
@@ -148,7 +170,15 @@ class JarvisAudioRecorderAndTts(
                 AUDIO_FORMAT
             ).coerceAtLeast(SAMPLE_RATE * 2)
 
-            val recorder = AudioRecord(
+            val recorder = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    SAMPLE_RATE,
+                    CHANNEL_CONFIG,
+                    AUDIO_FORMAT,
+                    minBufferSize
+                ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+            }.getOrNull() ?: AudioRecord(
                 MediaRecorder.AudioSource.MIC,
                 SAMPLE_RATE,
                 CHANNEL_CONFIG,
@@ -158,8 +188,11 @@ class JarvisAudioRecorderAndTts(
 
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                 recorder.release()
+                JarvisVoiceStateMachine.releaseForegroundMic("FOREGROUND_MIC")
                 throw IllegalStateException("AudioRecord failed to initialize.")
             }
+
+            JarvisVoiceStateMachine.attachHardwareAudioFilters(recorder.audioSessionId)
 
             synchronized(pcmOutputBuffer) {
                 pcmOutputBuffer.reset()
@@ -225,12 +258,130 @@ class JarvisAudioRecorderAndTts(
     }
 
     /**
+     * Captures a continuous 30-second microphone audio sample (16kHz 16-bit Mono PCM) without premature
+     * silence cutoffs so the user can read the multi-phrase calibration script to build a high-accuracy
+     * speaker-verification profile.
+     */
+    @SuppressLint("MissingPermission")
+    fun startThirtySecondVoiceCalibration(
+        scope: CoroutineScope,
+        durationSeconds: Int = 30,
+        onProgressTick: (elapsedSeconds: Int, remainingSeconds: Int, liveLevel: Float) -> Unit,
+        onCalibrationFinished: () -> Unit
+    ): Result<Unit> {
+        if (_isRecording.value) {
+            cancelRecording()
+        }
+        if (!hasRecordPermission()) {
+            return Result.failure(SecurityException("Microphone permission is required for 30-second Voice Calibration."))
+        }
+
+        stopSpeaking()
+        JarvisVoiceStateMachine.acquireForegroundMic(ownerTag = "VOICE_CALIBRATION_30S", isLiveDuplex = false)
+
+        return runCatching {
+            val minBufferSize = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE,
+                CHANNEL_CONFIG,
+                AUDIO_FORMAT
+            ).coerceAtLeast(SAMPLE_RATE * 2)
+
+            val recorder = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    SAMPLE_RATE,
+                    CHANNEL_CONFIG,
+                    AUDIO_FORMAT,
+                    minBufferSize
+                ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+            }.getOrNull() ?: AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                SAMPLE_RATE,
+                CHANNEL_CONFIG,
+                AUDIO_FORMAT,
+                minBufferSize
+            )
+
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recorder.release()
+                JarvisVoiceStateMachine.releaseForegroundMic("VOICE_CALIBRATION_30S")
+                throw IllegalStateException("AudioRecord failed to initialize for Voice Calibration.")
+            }
+
+            JarvisVoiceStateMachine.attachHardwareAudioFilters(recorder.audioSessionId)
+
+            synchronized(pcmOutputBuffer) {
+                pcmOutputBuffer.reset()
+            }
+
+            audioRecord = recorder
+            recorder.startRecording()
+            _isRecording.value = true
+
+            val targetDurationMs = durationSeconds.coerceIn(10, 60) * 1000L
+
+            recordingJob = scope.launch(Dispatchers.IO) {
+                val readBuffer = ShortArray(1024)
+                val byteChunk = ByteBuffer.allocate(readBuffer.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                val startTimeMs = System.currentTimeMillis()
+                var lastReportedSecond = -1
+
+                try {
+                    while (isActive && _isRecording.value) {
+                        val shortsRead = recorder.read(readBuffer, 0, readBuffer.size)
+                        if (shortsRead > 0) {
+                            byteChunk.clear()
+                            var sumSquares = 0.0
+                            for (i in 0 until shortsRead) {
+                                val sample = readBuffer[i]
+                                byteChunk.putShort(sample)
+                                sumSquares += sample.toDouble() * sample.toDouble()
+                            }
+                            synchronized(pcmOutputBuffer) {
+                                pcmOutputBuffer.write(byteChunk.array(), 0, shortsRead * 2)
+                            }
+                            val rms = (sqrt(sumSquares / shortsRead) / 32768.0).toFloat()
+                            val scaledLevel = (rms * 4.5f).coerceIn(0.05f, 1f)
+                            _audioLevel.value = scaledLevel
+
+                            val elapsedMs = System.currentTimeMillis() - startTimeMs
+                            val elapsedSec = (elapsedMs / 1000L).toInt().coerceIn(0, durationSeconds)
+                            val remainingSec = (durationSeconds - elapsedSec).coerceAtLeast(0)
+
+                            if (elapsedSec != lastReportedSecond) {
+                                lastReportedSecond = elapsedSec
+                                withContext(Dispatchers.Main) {
+                                    onProgressTick(elapsedSec, remainingSec, scaledLevel)
+                                }
+                            }
+
+                            if (elapsedMs >= targetDurationMs) {
+                                withContext(Dispatchers.Main) {
+                                    if (_isRecording.value) {
+                                        onCalibrationFinished()
+                                    }
+                                }
+                                break
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "30-second Voice Calibration loop interrupted", e)
+                } finally {
+                    _audioLevel.value = 0f
+                }
+            }
+        }
+    }
+
+    /**
      * Stops the active [AudioRecord] session and returns a 16kHz 16-bit Mono WAV byte array
      * ready to send to `GeminiService` and `JarvisVoiceBiometricManager`.
      */
     suspend fun stopRecordingAndBuildWav(): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
             _isRecording.value = false
+            JarvisVoiceStateMachine.onForegroundListeningCompleted("FOREGROUND_MIC")
             recordingJob?.cancel()
             recordingJob?.join()
             recordingJob = null
@@ -254,6 +405,7 @@ class JarvisAudioRecorderAndTts(
             }
 
             if (rawPcm.size < 640) {
+                JarvisVoiceStateMachine.releaseForegroundMic("FOREGROUND_MIC")
                 throw IllegalStateException("Voice recording was too short. Speak clearly into the microphone.")
             }
 
@@ -263,6 +415,7 @@ class JarvisAudioRecorderAndTts(
 
     fun cancelRecording() {
         _isRecording.value = false
+        JarvisVoiceStateMachine.releaseForegroundMic("FOREGROUND_MIC")
         recordingJob?.cancel()
         recordingJob = null
         val recorder = audioRecord
@@ -279,6 +432,8 @@ class JarvisAudioRecorderAndTts(
 
     /**
      * Reads out note summaries, executive briefs, or skill responses using the Android [TextToSpeech] engine.
+     * Coordinates with [JarvisVoiceStateMachine] to suppress duplicate utterances and pause any open
+     * microphone stream so Jarvis never hears its own voice.
      */
     fun speakWithAndroidTts(
         text: String,
@@ -291,6 +446,13 @@ class JarvisAudioRecorderAndTts(
             .take(1800)
 
         if (cleaned.isBlank()) return
+        if (!JarvisVoiceStateMachine.onSpeechOutputStarted(cleaned)) {
+            onStateChanged?.invoke(false)
+            return
+        }
+        if (_isRecording.value) {
+            cancelRecording()
+        }
         speechStateCallback = onStateChanged
 
         if (!isTtsReady || ttsEngine == null) {
@@ -315,6 +477,7 @@ class JarvisAudioRecorderAndTts(
         val result = engine.speak(cleanedText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
         if (result == TextToSpeech.ERROR) {
             _isSpeaking.value = false
+            JarvisVoiceStateMachine.onSpeechOutputFinished()
             speechStateCallback?.invoke(false)
         }
     }
@@ -322,7 +485,10 @@ class JarvisAudioRecorderAndTts(
     fun stopSpeaking() {
         pendingSpeechText = null
         runCatching { ttsEngine?.stop() }
-        _isSpeaking.value = false
+        if (_isSpeaking.value) {
+            _isSpeaking.value = false
+            JarvisVoiceStateMachine.onSpeechOutputFinished()
+        }
         speechStateCallback?.invoke(false)
     }
 
